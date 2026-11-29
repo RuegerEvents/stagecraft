@@ -4,6 +4,7 @@
 //! schema, so say units and defaults there.
 
 mod annotate;
+mod clipboard;
 pub(crate) mod create;
 mod doc;
 pub(crate) mod fixture;
@@ -31,6 +32,7 @@ pub(crate) fn register(r: &mut Registry) {
     layer::register(r);
     tag::register(r);
     object::register(r);
+    clipboard::register(r);
     create::register(r);
     fixture::register(r);
     stage::register(r);
