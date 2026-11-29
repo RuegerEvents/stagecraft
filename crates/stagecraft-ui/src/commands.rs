@@ -170,7 +170,7 @@ fn register(r: &mut UiRegistry) {
     r.add("ui.palette", "Open or close the command palette", palette);
     r.add(
         "ui.file_dialog",
-        "Show a file dialog: open, save_as, export_pdf, import_gdtf, import_mvr, export_mvr, import_model, import_underlay",
+        "Show a file dialog: open, save_as, export_pdf, import_gdtf, import_mvr, export_mvr, import_model, import_underlay, export_svg",
         file_dialog,
     );
     r.add(
@@ -183,6 +183,19 @@ fn register(r: &mut UiRegistry) {
         "Open or close the Project Settings window (units, sheet text, title block fields); no `open` toggles",
         project_settings,
     );
+    r.add(
+        "ui.app_settings",
+        "Open or close the Settings window (the app's preferences); no `open` toggles",
+        app_settings,
+    );
+    r.add("ui.shortcuts", "Open or close the Keyboard Shortcuts window; no `open` toggles", shortcuts);
+    r.add(
+        "ui.open_files",
+        "Open or import files as a drop on the window does: .stagecraft opens (asking about unsaved changes), .mvr, .gdtf, 3D models and drawings are imported",
+        open_files,
+    );
+    r.add("ui.recent_files", "The recent files of File > Open Recent, newest first", recent_files);
+    r.add("ui.clear_recent", "Empty File > Open Recent (and the system's recent documents)", clear_recent);
     r.add("ui.screenshot", "Write a PNG of the window to `path` (answered after the next frame)", screenshot);
 }
 
@@ -219,6 +232,8 @@ fn state(c: &mut UiCtx, _: NoArgs) -> CmdResult {
         "tutorial": tutorial_json(ui),
         "tutorial_offer": ui.tutorial_offer,
         "project_settings": ui.project_settings,
+        "app_settings": ui.app_settings,
+        "shortcuts": ui.shortcuts_window,
         "sketch": { "show": ui.sketch.show, "colours": ui.sketch.colours, "dimensions": ui.sketch.dimensions,
                     "selected_dimension": ui.sketch.selected.map(crate::sketch_ui::dim_args),
                     "picked_layer": ui.sketch.picked_layer,
@@ -255,6 +270,46 @@ struct ProjectSettingsArgs {
 fn project_settings(c: &mut UiCtx, a: ProjectSettingsArgs) -> CmdResult {
     c.ui.project_settings = a.open.unwrap_or(!c.ui.project_settings);
     Ok(json!({ "open": c.ui.project_settings }))
+}
+
+fn app_settings(c: &mut UiCtx, a: ProjectSettingsArgs) -> CmdResult {
+    c.ui.app_settings = a.open.unwrap_or(!c.ui.app_settings);
+    Ok(json!({ "open": c.ui.app_settings }))
+}
+
+fn shortcuts(c: &mut UiCtx, a: ProjectSettingsArgs) -> CmdResult {
+    c.ui.shortcuts_window = a.open.unwrap_or(!c.ui.shortcuts_window);
+    Ok(json!({ "open": c.ui.shortcuts_window }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpenFilesArgs {
+    /// Files to open or import, handled on the next frame.
+    paths: Vec<PathBuf>,
+}
+
+fn open_files(c: &mut UiCtx, a: OpenFilesArgs) -> CmdResult {
+    if a.paths.is_empty() {
+        return Err(CmdError::invalid_args("ui.open_files: no `paths`"));
+    }
+    if let Some(missing) = a.paths.iter().find(|p| !p.exists()) {
+        let missing = missing.clone();
+        c.ui.recent_files.retain(|p| p != &missing);
+        return Err(CmdError::io(format!("{} does not exist", missing.display())));
+    }
+    let n = a.paths.len();
+    c.ui.open_queue.extend(a.paths);
+    Ok(json!({ "queued": n }))
+}
+
+fn recent_files(c: &mut UiCtx, _: NoArgs) -> CmdResult {
+    Ok(json!({ "files": c.ui.recent_files }))
+}
+
+fn clear_recent(c: &mut UiCtx, _: NoArgs) -> CmdResult {
+    c.ui.recent_files.clear();
+    crate::macos::clear_recent();
+    Ok(json!({}))
 }
 
 fn tutorial(c: &mut UiCtx, a: TutorialArgs) -> CmdResult {
@@ -1167,6 +1222,7 @@ fn file_dialog(c: &mut UiCtx, a: FileDialogArgs) -> CmdResult {
         "export_mvr" => F::ExportMvr,
         "import_model" => F::ImportModel,
         "import_underlay" => F::ImportUnderlay,
+        "export_svg" => F::ExportSvg,
         d => return Err(CmdError::invalid_args(format!("unknown dialog `{d}`"))),
     };
     c.ui.file_request = Some(r);

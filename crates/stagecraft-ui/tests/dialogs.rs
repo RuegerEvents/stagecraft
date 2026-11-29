@@ -108,7 +108,7 @@ fn every_request_has_a_dialog_and_cancel_does_nothing() {
     ] {
         let mut s = Studio::new(Engine::new());
         let seen = answer_with(&mut s, vec![]);
-        s.ui.file_request = Some(req);
+        s.ui.file_request = Some(req.clone());
         frame(&mut s);
         frame(&mut s);
         assert_eq!(seen.borrow().len(), 1, "{req:?}");

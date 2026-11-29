@@ -43,6 +43,7 @@ impl Studio {
             theme: prefs.get().appearance.theme,
             options: prefs.get().tools.clone(),
             recent: prefs.get().palette.recent.clone(),
+            recent_files: prefs.get().files.recent.clone(),
             tool_columns: prefs.get().tool_palette.columns,
             ..Default::default()
         };
@@ -85,7 +86,14 @@ impl Studio {
 
     /// UI consequences of a command, whoever ran it.
     pub fn after(&mut self, name: &str) {
+        if matches!(name, "doc.open" | "doc.save")
+            && let Some(path) = self.engine.path().cloned()
+        {
+            self.ui.remember_file(&path);
+        }
         if matches!(name, "doc.open" | "doc.new") {
+            // A paste into another document starts where the copy was.
+            self.ui.pastes = 0;
             self.ui.fit_pending = true;
             self.ui.view3d.fit_pending = true;
             self.ui.view3d.follow = true;
@@ -138,6 +146,7 @@ impl Studio {
         crate::library::poll(self);
         crate::tutorial::update(self);
         crate::tutorial::begin_frame(ui.ctx(), self);
+        self.take_files(ui.ctx());
         shortcuts(ui, self);
         if !self.ui.native_menu {
             egui::Panel::top("menu").show(ui, |ui| crate::menu::show_in_window(ui, self));
@@ -167,8 +176,25 @@ impl Studio {
         palette::show(ui.ctx(), self);
         crate::settings::show(ui.ctx(), self);
         crate::onboarding::show(ui.ctx(), self);
+        crate::app_settings::show(ui.ctx(), self);
+        crate::app_settings::show_shortcuts(ui.ctx(), self);
+        drop_hint(ui.ctx());
         crate::tutorial::paint(ui.ctx(), self);
         self.keep_prefs(ui.ctx());
+    }
+
+    /// Files to open: queued by `ui.open_files`, handed over by macOS (Finder, Dock) or
+    /// dropped on the window.
+    fn take_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()
+        });
+        self.ui.open_queue.extend(dropped);
+        self.ui.open_queue.extend(crate::macos::take_opened());
+        let paths = std::mem::take(&mut self.ui.open_queue);
+        if !paths.is_empty() {
+            self.open_paths(paths);
+        }
     }
 
     /// Hand layout, theme and tool option changes to the settings store, which saves them shortly after.
@@ -186,7 +212,9 @@ impl Studio {
             || p.tools != tools
             || &p.palette.recent != recent
             || p.tool_palette.columns != self.ui.tool_columns
+            || p.files.recent != self.ui.recent_files
         {
+            let files = self.ui.recent_files.clone();
             let columns = self.ui.tool_columns;
             let (layout, recent) = (layout.clone(), recent.clone());
             self.prefs.update(|p| {
@@ -195,6 +223,7 @@ impl Studio {
                 p.tools = tools;
                 p.palette.recent = recent;
                 p.tool_palette.columns = columns;
+                p.files.recent = files;
             });
         }
         let tick = self.prefs.tick(std::time::Instant::now());
@@ -238,8 +267,15 @@ fn shortcuts(ui: &mut Ui, s: &mut Studio) {
     if pressed(ui, cmd(Key::N)) {
         panels::new_document(s);
     }
-    if pressed(ui, cmd(Key::Comma)) {
+    // ⌥⌘, before ⌘, (it matches too when ⌥ is ignored).
+    if pressed(ui, KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::Comma)) {
         let _ = s.run("ui.project_settings", Value::Null);
+    }
+    if pressed(ui, cmd(Key::Comma)) {
+        let _ = s.run("ui.app_settings", Value::Null);
+    }
+    if pressed(ui, cmd(Key::W)) {
+        crate::menu::run(s, &craft_menu::CommandRef::new("app.close"));
     }
     if pressed(ui, cmd(Key::Num0)) {
         let _ = s.run("ui.zoom_to_fit", Value::Null);
@@ -259,6 +295,32 @@ fn shortcuts(ui: &mut Ui, s: &mut Studio) {
     if pressed(ui, cmd(Key::A)) {
         let ids = canvas::visible_ids(s.engine.doc(), &s.ui);
         let _ = s.run("selection.set", json!({ "ids": ids }));
+    }
+    if pressed(ui, cmd(Key::D)) {
+        crate::menu::run(s, &craft_menu::CommandRef::new("app.duplicate"));
+    }
+    // The clipboard keys: egui makes Copy/Cut/Paste events of them, the native menu's key
+    // equivalents come back as key presses; either is one action.
+    let (copy, cut, paste) = ui.input_mut(|i| {
+        let mut e = (false, false, false);
+        i.events.retain(|ev| {
+            match ev {
+                egui::Event::Copy => e.0 = true,
+                egui::Event::Cut => e.1 = true,
+                egui::Event::Paste(_) => e.2 = true,
+                _ => return true,
+            }
+            false
+        });
+        e.0 |= i.consume_shortcut(&cmd(Key::C));
+        e.1 |= i.consume_shortcut(&cmd(Key::X));
+        e.2 |= i.consume_shortcut(&cmd(Key::V));
+        e
+    });
+    for (hit, id) in [(cut, "app.cut"), (copy, "app.copy"), (paste, "app.paste")] {
+        if hit {
+            crate::menu::run(s, &craft_menu::CommandRef::new(id));
+        }
     }
     let typing = crate::tools::typing_now(ui, s);
     if !typing {
@@ -301,9 +363,25 @@ pub struct StageApp {
     /// Filled by the screenshot callback once the frame arrives.
     shot_slot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
     title: String,
+    /// The edited flag and file last handed to the window (macOS).
+    window_doc: Option<(bool, Option<PathBuf>)>,
+    autosave: crate::recovery::Autosave,
 }
 
 impl StageApp {
+    /// Tell AppKit about the document (the close button's dot, the represented file) and
+    /// copy unsaved changes for recovery.
+    fn document_state(&mut self, ctx: &egui::Context) {
+        let state = (self.studio.engine.dirty(), self.studio.engine.path().cloned());
+        if self.window_doc.as_ref() != Some(&state) {
+            crate::macos::set_document(&self.title, state.1.as_deref(), state.0);
+            self.window_doc = Some(state);
+        }
+        if let Some(wait) = self.autosave.tick(&self.studio.engine, std::time::Instant::now()) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
     fn answer_calls(&mut self, ctx: &egui::Context) {
         let Some(server) = &self.server else { return };
         let mut any = false;
@@ -414,7 +492,7 @@ impl eframe::App for StageApp {
                 let clashes = menu.sync_with(&EveryPass, || {
                     craft_menu::mac_layout(&crate::menu::bar(studio), &crate::menu::options())
                 });
-                for c in clashes {
+                for c in clashes.into_iter().filter(|c| !crate::menu::expected_clash(c)) {
                     eprintln!("stagecraft: menu shortcut clash: {c:?}");
                 }
             }
@@ -426,10 +504,16 @@ impl eframe::App for StageApp {
         if title != self.title {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
+            // The window is found by its title, which AppKit has from the next frame on.
+            self.window_doc = None;
+        } else {
+            self.document_state(ui.ctx());
         }
     }
 
     fn on_exit(&mut self) {
+        // A normal quit: what was unsaved was discarded on purpose.
+        self.autosave.remove();
         if let Err(e) = self.studio.prefs.flush() {
             eprintln!("stagecraft: could not save settings: {e}");
         }
@@ -482,7 +566,13 @@ pub fn run(engine: Engine) -> Result<(), String> {
     let inset = matches!(decision.frame, Frame::Inset(_));
     let viewport = if inset || !cfg!(target_os = "macos") { apply(viewport, &decision.frame) } else { viewport };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native(
+    // Our own event loop (eframe's `run_native` builds one inside), so the app delegate that
+    // takes files from the Finder and the Dock is set before AppKit finishes launching and
+    // delivers the file that started the app (`macos.rs`).
+    let event_loop =
+        winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build().map_err(|e| e.to_string())?;
+    crate::macos::install_delegate();
+    let mut app = eframe::create_native(
         "StageCraft",
         options,
         Box::new(move |cc| {
@@ -521,10 +611,21 @@ pub fn run(engine: Engine) -> Result<(), String> {
             }
             let mut studio = Studio::with_prefs(engine, prefs);
             studio.ui.native_dialogs = true;
-            // First launch (or "Not now" last time): offer the tutorial.
-            studio.offer_tutorial();
             let wake = ctx.clone();
             studio.dialogs = craft_dialogs::Dialogs::new(craft_dialogs::Wake::new(move || wake.request_repaint()));
+            crate::macos::set_wake(&ctx);
+            // Copies of unsaved changes from an instance that did not quit: offer the newest;
+            // otherwise, on the first launch (or "Not now" last time), the tutorial.
+            let left = crate::recovery::left_behind(&crate::recovery::dir());
+            let autosave = crate::recovery::Autosave::new(crate::recovery::dir());
+            if left.is_empty() {
+                studio.offer_tutorial();
+            } else {
+                studio.offer_recovery(left);
+            }
+            if let Some(path) = studio.engine.path().cloned() {
+                studio.ui.remember_file(&path);
+            }
             studio.offscreen = cc.wgpu_render_state.as_ref().map(view3d::offscreen::Offscreen::from_render_state);
             #[cfg(target_os = "macos")]
             let native_menu = {
@@ -549,8 +650,24 @@ pub fn run(engine: Engine) -> Result<(), String> {
                 native_menu,
                 closing: false,
                 title,
+                window_doc: None,
+                autosave,
             }))
         }),
-    )
-    .map_err(|e| e.to_string())
+        &event_loop,
+    );
+    event_loop.run_app(&mut app).map_err(|e| e.to_string())
+}
+
+/// While files are dragged over the window: a tinted veil with what a drop does.
+fn drop_hint(ctx: &egui::Context) {
+    if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+        return;
+    }
+    let c = theme::tokens(ctx.theme() == egui::Theme::Dark);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_hint")));
+    let rect = ctx.content_rect();
+    painter.rect_filled(rect, 0.0, c.shadow.gamma_multiply(0.5));
+    painter.rect_stroke(rect.shrink(6.0), 8.0, egui::Stroke::new(2.0, c.accent), egui::StrokeKind::Inside);
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, t("status.drop_files"), theme::bold(18.0), c.text);
 }

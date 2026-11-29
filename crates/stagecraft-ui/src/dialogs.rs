@@ -3,7 +3,7 @@
 //! command runs. Nothing blocks inside `App::ui`: a modal AppKit loop there let winit re-enter
 //! its event handler (a file dragged over the window) and abort the app.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use craft_dialogs::{Answer, Dialogs, FileDialog, Message, MessageButtons, MessageLevel, MessageResult};
 use serde_json::{Value, json};
@@ -13,12 +13,14 @@ use crate::i18n::{t, tf};
 use crate::state::FileRequest;
 
 /// What to do with a dialog's answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Then {
     /// The "discard changes?" box; on OK the request goes on.
     Discard(FileRequest),
     /// A file dialog; the paths go to the request's command.
     File(FileRequest),
+    /// "Restore the unsaved changes?" for an autosaved copy a crashed instance left.
+    Recover(crate::recovery::Found),
 }
 
 /// The dialog queue. The app gives it a wake-up that repaints; tests answer through
@@ -35,15 +37,41 @@ impl Studio {
             match (then, answer) {
                 (Then::Discard(req), Answer::Message(MessageResult::Ok | MessageResult::Yes)) => self.proceed(req),
                 (Then::File(req), Answer::Paths(paths)) if !paths.is_empty() => self.answered(req, paths),
+                (Then::Recover(found), Answer::Message(answer)) => {
+                    if matches!(answer, MessageResult::Yes | MessageResult::Ok) {
+                        let args =
+                            json!({ "path": found.copy, "discard": true, "restore": true, "file": found.entry.file });
+                        if self.run("doc.open", args).is_ok() {
+                            self.ui.info(t("status.recovered"));
+                        }
+                    }
+                    found.discard();
+                }
                 (_, Answer::Unavailable(why)) => self.ui.error(tf("status.dialog_unavailable", &[("why", &why)])),
                 _ => {}
             }
         }
         let Some(req) = self.ui.file_request.take() else { return };
-        let discards = matches!(req, FileRequest::Open | FileRequest::New | FileRequest::Quit);
+        // Opening the file that is open, unchanged, is nothing to do (Finder, Open Recent).
+        if let FileRequest::OpenPath(p) = &req
+            && !self.engine.dirty()
+            && self.engine.path().is_some_and(|open| same_file(open, p))
+        {
+            return;
+        }
+        let discards = matches!(
+            req,
+            FileRequest::Open
+                | FileRequest::OpenPath(_)
+                | FileRequest::New
+                | FileRequest::Close
+                | FileRequest::Revert
+                | FileRequest::Quit
+        );
         if discards && self.engine.dirty() && self.ui.native_dialogs {
             let (title, text) = match req {
                 FileRequest::Quit => ("dialog.quit.title", "dialog.quit.text"),
+                FileRequest::Revert => ("dialog.revert.title", "dialog.revert.text"),
                 _ => ("dialog.discard.title", "dialog.discard.text"),
             };
             let message = Message {
@@ -58,6 +86,24 @@ impl Studio {
         }
     }
 
+    /// Ask whether to restore the newest copy a crashed instance left behind.
+    pub fn offer_recovery(&mut self, found: Vec<crate::recovery::Found>) {
+        let Some(newest) = found.into_iter().next() else { return };
+        let name = newest
+            .entry
+            .file
+            .as_ref()
+            .and_then(|f| f.file_name())
+            .map_or_else(|| t("app.untitled").to_owned(), |n| n.to_string_lossy().into_owned());
+        let message = Message {
+            level: MessageLevel::Warning,
+            title: t("dialog.recover.title").to_owned(),
+            description: tf("dialog.recover.text", &[("file", &name)]),
+            buttons: MessageButtons::YesNo,
+        };
+        self.dialogs.ask_message(message, Then::Recover(newest));
+    }
+
     /// Show the request's file dialog (or, for New, just do it).
     fn proceed(&mut self, req: FileRequest) {
         let stem = |s: &Studio, default: &str| {
@@ -67,9 +113,29 @@ impl Studio {
                 .map_or_else(|| default.to_owned(), |n| n.to_string_lossy().into_owned())
         };
         let dialog = match req {
-            FileRequest::New => {
+            FileRequest::New | FileRequest::Close => {
                 let _ = self.run("doc.new", json!({ "discard": true }));
                 return;
+            }
+            FileRequest::OpenPath(path) => {
+                self.open_document(&path);
+                return;
+            }
+            FileRequest::Revert => {
+                if let Some(path) = self.engine.path().cloned() {
+                    self.open_document(&path);
+                }
+                return;
+            }
+            FileRequest::ExportSvg => {
+                let doc = self.engine.doc();
+                let Some(sheet) = crate::sheets::current(doc, &self.ui.sheets).and_then(|id| doc.sheets.get(&id))
+                else {
+                    self.ui.error(t("palette.need.sheets"));
+                    return;
+                };
+                let name = if sheet.number.is_empty() { sheet.name.clone() } else { sheet.number.clone() };
+                FileDialog::save().filter("SVG", &["svg"]).file_name(format!("{} {name}.svg", stem(self, "Sheet")))
             }
             FileRequest::Quit => {
                 // The app sees the flag and closes the window on its next frame.
@@ -95,11 +161,52 @@ impl Studio {
         self.dialogs.ask(dialog, Then::File(req));
     }
 
+    /// Open a `.stagecraft` file, dropping unsaved changes (the caller asked). A file that
+    /// is gone leaves the recent files.
+    pub fn open_document(&mut self, path: &Path) {
+        if self.run("doc.open", json!({ "path": path, "discard": true })).is_err() && !path.exists() {
+            self.ui.recent_files.retain(|p| p != path);
+        }
+    }
+
+    /// Open or import files by their extension, as a drop on the window or the Finder hands
+    /// them over: a `.stagecraft` file opens (the last one, asking about unsaved changes
+    /// first), `.mvr` and 3D models are imported into the document, `.gdtf` files go to the
+    /// library, drawings become underlays.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        let mut gdtf = Vec::new();
+        for path in paths {
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            match ext.as_str() {
+                "stagecraft" => self.ui.file_request = Some(FileRequest::OpenPath(path)),
+                "gdtf" => gdtf.push(path),
+                "mvr" => self.answered(FileRequest::ImportMvr, vec![path]),
+                e if MODEL_EXTENSIONS.contains(&e) => self.answered(FileRequest::ImportModel, vec![path]),
+                e if UNDERLAY_EXTENSIONS.contains(&e) => self.answered(FileRequest::ImportUnderlay, vec![path]),
+                _ => self.ui.error(tf("status.cannot_open", &[("file", &path.display())])),
+            }
+        }
+        if !gdtf.is_empty() {
+            self.answered(FileRequest::ImportGdtf, gdtf);
+        }
+    }
+
     /// Run the request's command with the chosen paths.
     fn answered(&mut self, req: FileRequest, paths: Vec<PathBuf>) {
         let path = paths[0].clone();
         match req {
-            FileRequest::New | FileRequest::Quit => {}
+            FileRequest::New
+            | FileRequest::Quit
+            | FileRequest::Close
+            | FileRequest::Revert
+            | FileRequest::OpenPath(_) => {}
+            FileRequest::ExportSvg => {
+                let doc = self.engine.doc();
+                let Some(sheet) = crate::sheets::current(doc, &self.ui.sheets) else { return };
+                if self.run("sheet.export_svg", json!({ "path": path, "sheet": sheet })).is_ok() {
+                    self.ui.info(tf("status.exported", &[("path", &path.display())]));
+                }
+            }
             FileRequest::Open => {
                 let _ = self.run("doc.open", json!({ "path": path, "discard": true }));
             }
@@ -170,3 +277,8 @@ pub const MODEL_EXTENSIONS: &[&str] = &stagecraft_core::model_file::EXTENSIONS;
 
 /// What File > Import underlay offers.
 pub const UNDERLAY_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "pdf", "svg", "dxf", "dwg"];
+
+/// Whether two paths name the same file (the Finder hands over absolute, canonical paths).
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}

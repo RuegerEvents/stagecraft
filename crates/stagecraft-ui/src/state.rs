@@ -471,6 +471,20 @@ pub struct UiState {
     /// Commands run from the palette, newest first (keys of `command_meta::Meta::key_str`);
     /// saved per user.
     pub recent: Vec<String>,
+    /// Documents opened or saved, newest first, at most [`RECENT_FILES`]; saved per user.
+    /// File > Open Recent lists them.
+    pub recent_files: Vec<PathBuf>,
+    /// Files to open or import on the next frame (`ui.open_files`, a drop on the window,
+    /// the Finder or the Dock through `macos.rs`); `Studio::open_paths` sorts them.
+    pub open_queue: Vec<PathBuf>,
+    /// What Edit > Copy took (`object.copy`'s clip), for Edit > Paste; in memory only.
+    pub clipboard: Option<serde_json::Value>,
+    /// Times this clip was pasted: each paste lands one step further off.
+    pub pastes: u32,
+    /// The Settings window (app preferences) is open (`app_settings.rs`).
+    pub app_settings: bool,
+    /// The Keyboard Shortcuts window is open (`app_settings.rs`).
+    pub shortcuts_window: bool,
     pub table: TableState,
     /// The library panel: GDTF Share search and downloads.
     pub library: crate::library::LibraryState,
@@ -513,11 +527,19 @@ pub struct UiState {
     pub grid_step: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileRequest {
     /// New document (asks before discarding changes).
     New,
     Open,
+    /// Open this file (Open Recent, a drop, the Finder); asks before discarding changes.
+    OpenPath(PathBuf),
+    /// File > Close: an empty document in its place (asks before discarding changes).
+    Close,
+    /// Read the file again, dropping the changes (asks first).
+    Revert,
+    /// Write the sheet in front (or the first) as SVG.
+    ExportSvg,
     SaveAs,
     /// Export every sheet as one PDF.
     ExportPdf,
@@ -537,6 +559,9 @@ pub enum FileRequest {
     Quit,
 }
 
+/// How many files File > Open Recent keeps.
+pub const RECENT_FILES: usize = 12;
+
 impl Default for UiState {
     fn default() -> Self {
         Self {
@@ -554,6 +579,12 @@ impl Default for UiState {
             gesture: Gesture::default(),
             palette: PaletteState::default(),
             recent: Vec::new(),
+            recent_files: Vec::new(),
+            open_queue: Vec::new(),
+            clipboard: None,
+            pastes: 0,
+            app_settings: false,
+            shortcuts_window: false,
             table: TableState::default(),
             library: Default::default(),
             status: None,
@@ -582,6 +613,15 @@ impl UiState {
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.gesture = Gesture::default();
+    }
+
+    /// Put a file first in the recent files (and the system's: Dock menu, Recent Items).
+    pub fn remember_file(&mut self, path: &std::path::Path) {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        self.recent_files.retain(|p| p != &path);
+        self.recent_files.insert(0, path.clone());
+        self.recent_files.truncate(RECENT_FILES);
+        crate::macos::note_recent(&path);
     }
 
     pub fn info(&mut self, msg: impl Into<String>) {

@@ -15,10 +15,28 @@ use craft_menu::{
 use serde_json::{Value, json};
 
 use crate::app::Studio;
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::state::{FileRequest, PanelKind, ThemePref, Tool, View};
 
 pub const APP_NAME: &str = "StageCraft";
+/// Help > Documentation.
+pub const DOCS_URL: &str = "https://github.com/RuegerEvents/stagecraft#readme";
+/// Help > Report a Problem.
+pub const ISSUES_URL: &str = "https://github.com/RuegerEvents/stagecraft/issues";
+
+/// Open a web page in the browser.
+fn open_url(s: &mut Studio, url: &str) {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    if let Err(e) = std::process::Command::new(opener).arg(url).spawn() {
+        s.ui.error(e.to_string());
+    }
+}
 
 fn chord(text: &str) -> Chord {
     Chord::parse(text).unwrap_or_else(|e| panic!("menu shortcut {text}: {e}"))
@@ -45,19 +63,49 @@ fn tool_item(s: &Studio, tool: Tool) -> Node {
     node(i)
 }
 
+/// File > Open Recent: the recent files (the name, and the folder when two share a name),
+/// then Clear Menu.
+fn recent_items(s: &Studio) -> Vec<Node> {
+    let files = &s.ui.recent_files;
+    let name = |p: &std::path::Path| {
+        p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+    };
+    let mut rows: Vec<Node> = files
+        .iter()
+        .map(|p| {
+            let shared = files.iter().filter(|q| name(q) == name(p)).count() > 1;
+            let label = match p.parent().and_then(|d| d.file_name()) {
+                Some(dir) if shared => format!("{} — {}", name(p), dir.to_string_lossy()),
+                _ => name(p),
+            };
+            node(with("ui.open_files", json!({ "paths": [p] }), &label))
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(node(item("ui.recent_files", t("menu.no_recent")).enabled(false)));
+    }
+    rows.push(Node::Separator);
+    rows.push(node(item("ui.clear_recent", t("menu.clear_recent")).enabled(!files.is_empty())));
+    rows
+}
+
 /// Every menu with what is enabled and checked now.
 pub fn bar(s: &Studio) -> MenuBar {
     let doc = s.engine.doc();
     let any_selected = !s.engine.selection().is_empty();
     let sheets = !doc.sheets.is_empty();
+    let has_file = s.engine.path().is_some();
     let file = Menu::new(
         t("menu.file"),
         vec![
             node(item("app.new", t("menu.new")).shortcut(chord("cmd+N"))),
             node(item("app.open", t("menu.open")).shortcut(chord("cmd+O"))),
+            Node::submenu(t("menu.open_recent"), recent_items(s)).enabled(!s.ui.recent_files.is_empty()),
             Node::Separator,
+            node(item("app.close", t("menu.close")).shortcut(chord("cmd+W"))),
             node(item("app.save", t("menu.save")).shortcut(chord("cmd+S"))),
             node(item("app.save_as", t("menu.save_as")).shortcut(chord("cmd+shift+S"))),
+            node(item("app.revert", t("menu.revert")).enabled(has_file && s.engine.dirty())),
             Node::Separator,
             node(item("app.import_mvr", t("menu.import_mvr"))),
             node(item("app.import_gdtf", t("library.import"))),
@@ -66,8 +114,10 @@ pub fn bar(s: &Studio) -> MenuBar {
             Node::Separator,
             node(item("app.export_mvr", t("menu.export_mvr"))),
             node(item("app.export_pdf", t("menu.export_pdf")).enabled(sheets)),
+            node(item("app.export_svg", t("menu.export_svg")).enabled(sheets)),
             Node::Separator,
-            node(item("ui.project_settings", t("menu.project_settings")).shortcut(chord("cmd+Comma"))),
+            node(item("ui.project_settings", t("menu.project_settings")).shortcut(chord("cmd+alt+Comma"))),
+            node(item("ui.app_settings", t("menu.app_settings")).shortcut(chord("cmd+Comma"))),
         ],
     )
     .role(MenuRole::File);
@@ -77,7 +127,12 @@ pub fn bar(s: &Studio) -> MenuBar {
             node(item("history.undo", t("menu.undo")).shortcut(chord("cmd+Z")).enabled(s.engine.can_undo())),
             node(item("history.redo", t("menu.redo")).shortcut(chord("cmd+shift+Z")).enabled(s.engine.can_redo())),
             Node::Separator,
+            node(item("app.cut", t("menu.cut")).shortcut(chord("cmd+X")).enabled(any_selected)),
+            node(item("app.copy", t("menu.copy")).shortcut(chord("cmd+C")).enabled(any_selected)),
+            node(item("app.paste", t("menu.paste")).shortcut(chord("cmd+V")).enabled(s.ui.clipboard.is_some())),
+            node(item("app.duplicate", t("menu.duplicate")).shortcut(chord("cmd+D")).enabled(any_selected)),
             node(item("app.delete", t("menu.delete")).shortcut(chord("Backspace")).enabled(any_selected)),
+            Node::Separator,
             node(item("app.select_all", t("menu.select_all")).shortcut(chord("cmd+A"))),
             node(item("selection.clear", t("menu.select_none")).enabled(any_selected)),
             Node::Separator,
@@ -150,14 +205,25 @@ pub fn bar(s: &Studio) -> MenuBar {
         vec![
             node(with("ui.tutorial", json!({ "action": "start" }), t("menu.tutorial"))),
             node(item("app.commands", t("menu.search_commands"))),
+            node(item("ui.shortcuts", t("menu.shortcuts"))),
+            Node::Separator,
+            node(item("app.docs", t("menu.docs"))),
+            node(item("app.report", t("menu.report"))),
+            Node::Separator,
             node(item("app.about", t("menu.about"))),
         ],
     )
     .role(MenuRole::Help);
     let mut bar = MenuBar::new(vec![file, edit, view, insert, window, help]);
     bar.tag_item(&CommandRef::new("app.about"), ItemRole::About);
+    bar.tag_item(&CommandRef::new("ui.app_settings"), ItemRole::Settings);
     bar.tag_submenu(MenuRole::View, t("menu.theme"), ItemRole::Appearance);
     bar
+}
+
+/// The one clash on purpose: ⌘W closes the document, not the app's only window.
+pub fn expected_clash(c: &craft_menu::Clash) -> bool {
+    c.command.id == "app.close" && c.shortcut == chord("cmd+W")
 }
 
 pub fn options() -> LayoutOptions<'static> {
@@ -203,6 +269,48 @@ pub fn run(s: &mut Studio, c: &CommandRef) {
         "app.import_underlay" => request(s, FileRequest::ImportUnderlay),
         "app.export_mvr" => request(s, FileRequest::ExportMvr),
         "app.export_pdf" => request(s, FileRequest::ExportPdf),
+        "app.export_svg" => request(s, FileRequest::ExportSvg),
+        "app.close" => request(s, FileRequest::Close),
+        "app.revert" => request(s, FileRequest::Revert),
+        "app.cut" | "app.copy" => {
+            let ids = s.engine.selection().to_vec();
+            if ids.is_empty() {
+                return;
+            }
+            if let Ok(clip) = s.run("object.copy", json!({ "ids": ids })) {
+                s.ui.clipboard = Some(clip);
+                s.ui.pastes = 0;
+                if c.id == "app.cut" {
+                    let _ = s.run("object.delete", json!({ "ids": ids }));
+                }
+                s.ui.info(tf("status.copied", &[("n", &ids.len())]));
+            }
+        }
+        "app.paste" => {
+            let Some(clip) = s.ui.clipboard.clone() else { return };
+            // Each paste of the same clip lands one grid step further up and right, so
+            // copies never hide each other; the first lands where the copy was.
+            let step = s.ui.grid_step * f64::from(s.ui.pastes);
+            let mut args = json!({ "clip": clip, "offset": [step, step, 0.0] });
+            args["layer"] = s.active_layer_arg();
+            if let Ok(r) = s.run("object.paste", args) {
+                s.ui.pastes += 1;
+                let _ = s.run("selection.set", json!({ "ids": r["ids"] }));
+            }
+        }
+        "app.duplicate" => {
+            let ids = s.engine.selection().to_vec();
+            if ids.is_empty() {
+                return;
+            }
+            // In place, as Vectorworks does; the copies are selected, ready to move (M).
+            if let Ok(r) = s.run("object.duplicate", json!({ "ids": ids })) {
+                let _ = s.run("selection.set", json!({ "ids": r["ids"] }));
+                s.ui.info(t("status.duplicated"));
+            }
+        }
+        "app.docs" => open_url(s, DOCS_URL),
+        "app.report" => open_url(s, ISSUES_URL),
         "app.palette" | "app.commands" => s.ui.palette.open(),
         "app.about" => s.ui.info(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))),
         "app.delete" => {
@@ -244,7 +352,10 @@ mod tests {
     fn the_mac_layout_keeps_the_standard_shortcuts() {
         let s = Studio::new(crate::demo::engine());
         let laid = craft_menu::mac_layout(&bar(&s), &options());
-        assert!(laid.clashes.is_empty(), "{:?}", laid.clashes);
+        // ⌘W is File > Close (the document); the one window stays, so there is no Close Window.
+        let unexpected: Vec<_> = laid.clashes.iter().filter(|c| !expected_clash(c)).collect();
+        assert!(unexpected.is_empty(), "{unexpected:?}");
+        assert_eq!(laid.clashes.len(), 1);
         let titles: Vec<&str> = laid.bar.menus.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(titles, [APP_NAME, "File", "Edit", "View", "Insert", "Window", "Help"]);
         let find = |id: &str| items(&laid.bar).into_iter().find(|i| i.command.id == id).map(|i| i.shortcut);

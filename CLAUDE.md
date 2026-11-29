@@ -111,9 +111,25 @@ must stay watertight; `tests/geom.rs` checks all kinds at all levels.
   the GUI helpers (`lengths::of(s)`, `label(&u, "Width")` → "Width (m)"). A new length
   field must use them, never `{} mm` or `/ 1000.0`; plain numbers (kg, counts) use
   `lengths::fmt_number`/`parse_number`. Table length columns: `Col::is_length`.
-  Project Settings (`settings.rs`, File menu, ⌘,, `ui.project_settings`) is a
+  Project Settings (`settings.rs`, File menu, ⌥⌘,, `ui.project_settings`) is a
   non-blocking window with units, sheet text and title block fields; the Inspector's
-  Document section only links to it.
+  Document section only links to it. The app's own Settings (`app_settings.rs`, ⌘,, app
+  menu on macOS, `ui.app_settings`: theme, tool palette, tutorial offer, recent files,
+  catalogue folder) and Help > Keyboard Shortcuts (`ui.shortcuts`, from `command_meta`'s
+  keys) use the same window (`settings::floating`).
+- Files (`dialogs.rs`): every way in (Open Recent = `ui.open_files`, a drop on the window,
+  Finder/Dock through `macos.rs`) ends in `Studio::open_paths`, which opens `.stagecraft`
+  (`FileRequest::OpenPath`, asks about unsaved changes) and imports the rest by extension.
+  File > Open Recent (`UiState.recent_files`, `Prefs.files`, `ui.recent_files`,
+  `ui.clear_recent`) is filled in `Studio::after` on `doc.open`/`doc.save`. `macos.rs` is the
+  only AppKit code: `application:openURLs:` added to winit's app delegate class (winit
+  panics on a delegate of our own) in `run` before the event loop runs, which is why `run`
+  builds the loop itself (`eframe::create_native`), `NSDocumentController` recents (Dock menu; only
+  for the types the bundle's Info.plist in `scripts/macos-dmg.sh` declares) and the window's
+  edited dot and represented file. File > Close (⌘W) and Revert to Saved, Export Sheet as
+  SVG; Edit > Cut/Copy/Paste (`object.copy`/`object.paste`, clip in `UiState.clipboard`) and
+  Duplicate (⌘D, in place). `recovery.rs` autosaves unsaved changes every minute and offers
+  a crashed instance's copy at launch (`doc.open {restore}`). Tests: `tests/files.rs`.
 - All visible text goes through `i18n::t("key")`; the catalog is
   `assets/i18n/en.json`, and a test fails on keys used but missing.
 - egui 0.37 comes from storytold's fork (root `[patch.crates-io]`, same revision as

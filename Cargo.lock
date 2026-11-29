@@ -6617,6 +6617,9 @@ dependencies = [
  "egui_kittest",
  "glam",
  "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "pollster 1.0.2",
  "resvg 0.50.0",
  "schemars",
@@ -6629,6 +6632,7 @@ dependencies = [
  "stagecraft-sheet",
  "tempfile",
  "uuid",
+ "winit",
 ]
 
 [[package]]

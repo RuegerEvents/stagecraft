@@ -70,6 +70,12 @@ struct OpenArgs {
     /// Must be true when the current document has unsaved changes.
     #[serde(default)]
     discard: bool,
+    /// `path` is an autosaved copy to restore: the document's file becomes `file` (none =
+    /// untitled) and it counts as unsaved. Default false.
+    #[serde(default)]
+    restore: bool,
+    /// With `restore`: the file the copy was made of.
+    file: Option<PathBuf>,
 }
 
 fn open(ctx: &mut Ctx, a: OpenArgs) -> CmdResult {
@@ -78,8 +84,14 @@ fn open(ctx: &mut Ctx, a: OpenArgs) -> CmdResult {
     }
     let doc = file::load(&a.path)?;
     let n = doc.objects.len();
-    ctx.state.reset(doc, Some(a.path));
-    ctx.mark_changed();
+    if a.restore {
+        ctx.state.reset(doc, a.file);
+        ctx.mark_changed();
+        ctx.state.dirty = true;
+    } else {
+        ctx.state.reset(doc, Some(a.path));
+        ctx.mark_changed();
+    }
     Ok(json!({ "objects": n }))
 }
 

@@ -448,6 +448,15 @@ pub struct Prefs {
     pub tool_palette: ToolPalettePrefs,
     /// Whether to offer the tutorial on launch.
     pub onboarding: crate::onboarding::OnboardingPrefs,
+    /// File > Open Recent.
+    pub files: FilesPrefs,
+}
+
+/// Documents opened or saved, newest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesPrefs {
+    pub recent: Vec<std::path::PathBuf>,
 }
 
 /// The tool palette: buttons per row.
@@ -526,6 +535,7 @@ mod tests {
             palette: PalettePrefs { recent: vec!["patch.auto".into(), "ui.set_view {\"view\":\"3d\"}".into()] },
             tool_palette: ToolPalettePrefs { columns: crate::state::ToolColumns::Two },
             onboarding: crate::onboarding::OnboardingPrefs { tutorial: crate::onboarding::TutorialOffer::Never },
+            files: FilesPrefs { recent: vec!["/shows/hall.stagecraft".into()] },
         };
         let dir = tempfile::tempdir().unwrap();
         {

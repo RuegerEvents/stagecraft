@@ -9,6 +9,7 @@
 //! ([`commands`]), which the control server answers next to the core one.
 
 pub mod app;
+pub mod app_settings;
 pub mod canvas;
 pub mod chrome;
 pub mod command_meta;
@@ -25,10 +26,12 @@ pub mod inspector;
 pub mod lengths;
 pub mod library;
 pub mod listview;
+pub mod macos;
 pub mod menu;
 pub mod onboarding;
 pub mod palette;
 pub mod panels;
+pub mod recovery;
 pub mod schema_form;
 pub mod settings;
 pub mod sheets;

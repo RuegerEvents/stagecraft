@@ -52,6 +52,59 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- Document types: Finder double-click, Open With, dropping on the Dock icon, and the
+       recent documents in the Dock menu and Apple menu > Recent Items (NSDocumentController
+       only keeps recents of declared types). .stagecraft opens; the others are imported. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>StageCraft Document</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>CFBundleTypeIconFile</key><string>AppIcon</string>
+      <key>LSItemContentTypes</key><array><string>$BUNDLE_ID.document</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>My Virtual Rig</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>org.gdtf-share.mvr</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>GDTF Fixture</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>org.gdtf-share.gdtf</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>$BUNDLE_ID.document</string>
+      <key>UTTypeDescription</key><string>StageCraft Document</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+      <key>UTTypeIconFile</key><string>AppIcon</string>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>stagecraft</string></array></dict>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.gdtf-share.mvr</string>
+      <key>UTTypeDescription</key><string>My Virtual Rig</string>
+      <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>mvr</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.gdtf-share.gdtf</string>
+      <key>UTTypeDescription</key><string>GDTF Fixture</string>
+      <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>gdtf</string></array></dict>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST

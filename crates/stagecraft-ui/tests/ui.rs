@@ -820,10 +820,18 @@ fn project_settings_set_sheet_language_and_fields() {
     h.get_by_label("Close Project Settings").click();
     h.run_steps(6);
     assert!(!h.state().ui.project_settings);
-    // ⌘, opens it again; so does the command.
-    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    // ⌥⌘, opens it again; so does the command. ⌘, is the app's Settings.
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::ALT, Key::Comma);
     h.run_steps(6);
     assert!(h.state().ui.project_settings);
+    assert!(!h.state().ui.app_settings);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run_steps(6);
+    assert!(h.state().ui.app_settings);
+    h.get_by_label("Settings offer tutorial");
+    h.get_by_label("Close Settings").click();
+    h.run_steps(6);
+    assert!(!h.state().ui.app_settings);
     run(&mut h, "ui.project_settings", json!({ "open": false }));
     assert!(!h.state().ui.project_settings);
 }
