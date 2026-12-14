@@ -1163,6 +1163,17 @@ fn legend_symbol(doc: &Document, fixture: Id, c: P2, out: &mut Vec<Prim>) {
     }
 }
 
+/// A page of `size` mm with only `vp` on it: no frame, title block, legend or stamp (the
+/// Quick Look preview). `None` if the viewport shows nothing.
+pub fn single_view_page(doc: &Document, vp: &Viewport, size: P2, inputs: &Inputs) -> Option<Page> {
+    let c = compose_viewport(doc, vp, inputs)?;
+    let mut prims = vec![Prim::rect([0.0, 0.0], size, None, Some(Rgb::WHITE))];
+    let start = prims.len();
+    prims.extend(c.prims);
+    let viewports = vec![ViewportHit { id: vp.id, min: c.rect[0], max: c.rect[1], prims: [start, prims.len()] }];
+    Some(Page { size, prims, viewports, labels: c.labels })
+}
+
 /// Compose one sheet. `None` if it does not exist.
 pub fn compose(doc: &Document, sheet: Id, inputs: &Inputs) -> Option<Page> {
     let sheet = doc.sheets.get(&sheet)?;

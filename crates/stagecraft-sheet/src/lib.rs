@@ -7,7 +7,8 @@
 //!   from 3D; [`hlr::HlrSource`] (hidden lines removed, cached) is the default, a
 //!   mesh-outline [`FallbackSource`] stays for comparison.
 //! - [`install`] gives `stagecraft-core` the exporter behind `sheet.export_pdf` and
-//!   `sheet.export_svg`; the app and the GUI call it at start.
+//!   `sheet.export_svg`, and a plan-only Quick Look [`preview`] maker; the app and the GUI
+//!   call it at start.
 //!
 //! Builds for wasm32-unknown-unknown.
 
@@ -15,6 +16,7 @@ pub mod compose;
 pub mod fonts;
 pub mod hlr;
 pub mod labels;
+pub mod preview;
 pub mod prim;
 pub mod render;
 pub mod view;
@@ -90,4 +92,5 @@ impl stagecraft_core::sheet::SheetExporter for Exporter {
 pub fn install() {
     stagecraft_geom::install();
     stagecraft_core::sheet::install_exporter(Box::new(Exporter));
+    stagecraft_core::file::install_preview_maker_if_none(std::sync::Arc::new(preview::Maker::plan_only()));
 }

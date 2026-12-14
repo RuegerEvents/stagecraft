@@ -6581,8 +6581,10 @@ dependencies = [
  "stagecraft-core",
  "stagecraft-geom",
  "stagecraft-hlr",
+ "tempfile",
  "ttf-parser",
  "uuid",
+ "zip",
 ]
 
 [[package]]

@@ -55,6 +55,12 @@ bytes in a shared `Arc` so undo never copies them; `asset.rs`) and `fixture_type
 (library entries keyed `Manufacturer@Name` with modes, footprints, weight, size,
 symbol; `fixture_type.rs`). `.stagecraft` format 2 stores assets as
 `assets/<sha256>.<ext>` next to `document.json`; format 1 files load unchanged.
+Every `doc.save` also stores, uncompressed, `preview.pdf` (page 1 the fitted plan, page 2
+the 3D view) and `thumbnail.png` for Quick Look (`file::PreviewMaker`, made by
+`stagecraft_sheet::preview`; the 3D page needs the GPU renderer that the app's `main`
+(headless, lazy) and window (`offscreen::install_preview_maker`) install; autosaves skip
+it). The Swift extensions that show them are in `macos/quicklook/`, built into the bundle
+by `scripts/macos-quicklook.sh` (called from `macos-dmg.sh`).
 A fixture's `gdtf` is a library key, `mode` a mode name, `address` the first
 break and `extra_addresses` further breaks. `patch.rs` has footprints, ranges,
 conflicts and free-range search. Commands in `commands/fixture.rs`:

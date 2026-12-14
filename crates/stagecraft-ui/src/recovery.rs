@@ -118,7 +118,7 @@ impl Drop for Autosave {
 
 fn write(dir: &Path, copy: &Path, doc: &stagecraft_core::Document, entry: &Entry) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    stagecraft_core::file::save(doc, copy).map_err(|e| e.message)?;
+    stagecraft_core::file::save_with(doc, copy, None).map_err(|e| e.message)?;
     let json = serde_json::to_vec_pretty(entry).map_err(|e| e.to_string())?;
     stagecraft_core::file::write_atomic(&copy.with_extension("json"), &json).map_err(|e| e.message)
 }

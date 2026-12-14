@@ -109,7 +109,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP"
+# Quick Look: preview (space bar) and Finder thumbnail of .stagecraft, signed with their
+# sandbox entitlement; the app is signed around them without --deep, which would strip it.
+scripts/macos-quicklook.sh "$APP" "$BUNDLE_ID"
+codesign --force --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
 STAGE="$DIST/dmg"
 rm -rf "$STAGE" && mkdir -p "$STAGE"

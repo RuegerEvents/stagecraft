@@ -76,6 +76,8 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     load_user_catalogues();
     stagecraft_sheet::install();
+    // Saves write a Quick Look preview; the GUI swaps in its own device when its window opens.
+    stagecraft_ui::view3d::offscreen::install_headless_preview_maker();
     stagecraft_ui::library::install_share_provider();
     let Some(cmd) = cli.cmd else {
         let engine = match cli.file {

@@ -2,6 +2,11 @@
 //! `assets/<sha256>.<ext>` (GDTF fixture types; images later).
 //!
 //! Format 1 files have no assets and load as they are.
+//!
+//! A save also writes a preview for Finder and Quick Look when a [`PreviewMaker`] is
+//! installed (the sheet crate installs one): `preview.pdf` (plan, 3D) and `thumbnail.png`,
+//! both stored uncompressed so the Quick Look extension reads them without inflating.
+//! Loading ignores them.
 
 use std::fs::File;
 use std::io::Write;
@@ -15,7 +20,53 @@ use crate::model::{Document, FORMAT_VERSION};
 
 const DOCUMENT_ENTRY: &str = "document.json";
 
+/// Zip entry of the Quick Look preview: a PDF, page 1 the plan, page 2 the 3D view.
+pub const PREVIEW_ENTRY: &str = "preview.pdf";
+/// Zip entry of the Finder thumbnail: a PNG of the 3D view.
+pub const THUMBNAIL_ENTRY: &str = "thumbnail.png";
+
+/// What Finder and Quick Look show of a saved document.
+#[derive(Clone, Debug, Default)]
+pub struct Preview {
+    pub pdf: Vec<u8>,
+    /// PNG; `None` without a GPU (Quick Look then draws the PDF's first page).
+    pub thumbnail: Option<Vec<u8>>,
+}
+
+/// Makes the [`Preview`] of a document on save. Core cannot draw, so the sheet crate
+/// (plan only) and the GUI or command line (with a GPU for the 3D page) install one.
+pub trait PreviewMaker: Send + Sync {
+    fn make(&self, doc: &Document) -> Option<Preview>;
+}
+
+static PREVIEW_MAKER: std::sync::RwLock<Option<std::sync::Arc<dyn PreviewMaker>>> = std::sync::RwLock::new(None);
+
+/// Install the preview maker; replaces an earlier one.
+pub fn install_preview_maker(m: std::sync::Arc<dyn PreviewMaker>) {
+    *PREVIEW_MAKER.write().unwrap_or_else(|e| e.into_inner()) = Some(m);
+}
+
+/// Install `m` unless a maker is installed already.
+pub fn install_preview_maker_if_none(m: std::sync::Arc<dyn PreviewMaker>) {
+    let mut g = PREVIEW_MAKER.write().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        *g = Some(m);
+    }
+}
+
+/// The preview of `doc` from the installed maker, if any.
+pub fn make_preview(doc: &Document) -> Option<Preview> {
+    let m = PREVIEW_MAKER.read().unwrap_or_else(|e| e.into_inner()).clone()?;
+    m.make(doc)
+}
+
+/// Save with the preview of the installed [`PreviewMaker`] (none if there is none).
 pub fn save(doc: &Document, path: &Path) -> Result<(), CmdError> {
+    save_with(doc, path, make_preview(doc).as_ref())
+}
+
+/// Save with the given preview, or none (autosaves skip it).
+pub fn save_with(doc: &Document, path: &Path, preview: Option<&Preview>) -> Result<(), CmdError> {
     let mut doc_out = doc.clone();
     doc_out.format = FORMAT_VERSION;
     let json = serde_json::to_vec_pretty(&doc_out).map_err(|e| CmdError::io(e.to_string()))?;
@@ -30,6 +81,14 @@ pub fn save(doc: &Document, path: &Path) -> Result<(), CmdError> {
         for a in doc.assets.values() {
             zip.start_file(a.zip_path(), stored).map_err(zerr)?;
             zip.write_all(a.data.as_slice())?;
+        }
+        if let Some(p) = preview {
+            zip.start_file(PREVIEW_ENTRY, stored).map_err(zerr)?;
+            zip.write_all(&p.pdf)?;
+            if let Some(png) = &p.thumbnail {
+                zip.start_file(THUMBNAIL_ENTRY, stored).map_err(zerr)?;
+                zip.write_all(png)?;
+            }
         }
         zip.finish().map_err(zerr)?;
         Ok(())

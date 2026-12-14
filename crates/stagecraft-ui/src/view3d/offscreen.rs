@@ -139,3 +139,34 @@ impl Offscreen {
         Some(img)
     }
 }
+
+/// Viewport id of the preview's 3D page, fixed so a save without changes reuses the image.
+const PREVIEW_3D: Id = uuid::Uuid::from_u128(0x5c_9e_2d_51_3d00_4f1e_9a0b_000000000003);
+
+/// The Quick Look preview maker with the 3D page rendered by `off`; replaces the plan-only
+/// one. Every save then writes plan, 3D and thumbnail into the file.
+pub fn install_preview_maker(off: Offscreen) {
+    let off = std::sync::Mutex::new(off);
+    install_render(move |doc, vp| off.lock().ok()?.render(doc, vp));
+}
+
+/// As [`install_preview_maker`], with a windowless device made at the first save (command
+/// line, `serve`, MCP). No GPU or `STAGECRAFT_NO_GPU`: the preview has the plan only.
+pub fn install_headless_preview_maker() {
+    let off: std::sync::Mutex<Option<Option<Offscreen>>> = std::sync::Mutex::new(None);
+    install_render(move |doc, vp| {
+        let mut g = off.lock().ok()?;
+        let o = g.get_or_insert_with(|| {
+            if std::env::var_os("STAGECRAFT_NO_GPU").is_some() { None } else { Offscreen::headless() }
+        });
+        o.as_mut()?.render(doc, vp)
+    });
+}
+
+fn install_render(f: impl Fn(&Document, &Viewport) -> Option<ImageData> + Send + Sync + 'static) {
+    let render = move |doc: &Document, vp: &Viewport| {
+        let vp = Viewport { id: PREVIEW_3D, ..vp.clone() };
+        f(doc, &vp)
+    };
+    stagecraft_core::file::install_preview_maker(Arc::new(stagecraft_sheet::preview::Maker::with_render(Arc::new(render))));
+}

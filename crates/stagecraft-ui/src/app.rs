@@ -627,6 +627,10 @@ pub fn run(engine: Engine) -> Result<(), String> {
                 studio.ui.remember_file(&path);
             }
             studio.offscreen = cc.wgpu_render_state.as_ref().map(view3d::offscreen::Offscreen::from_render_state);
+            // Saves render the Quick Look preview's 3D page on the window's device.
+            if let Some(rs) = &cc.wgpu_render_state {
+                view3d::offscreen::install_preview_maker(view3d::offscreen::Offscreen::from_render_state(rs));
+            }
             #[cfg(target_os = "macos")]
             let native_menu = {
                 let menu = craft_menu::mac::install(&ctx, &crate::menu::laid_out(&studio).bar);
