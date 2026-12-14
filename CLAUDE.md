@@ -21,7 +21,8 @@ UX. Commits are GPG-signed.
   The GUI never mutates the document directly. A new feature without a command is not
   done.
 - Argument structs are the API for AIs: their doc comments become the JSON schema. State
-  units (mm, degrees) and defaults there.
+  units (mm, degrees) and defaults there. Arguments the schema does not name are refused
+  (`command::check_fields`); a serde alias needs `#[schemars(extend("x-aliases" = [..]))]`.
 - Edits change the document through `ctx.doc_mut()`; that is what marks an undo step.
 - Placements are relative to the parent, or to the layer for roots. Moves and rotations
   from the user are world-space and go through `transform_world` in `object.rs`.
@@ -34,6 +35,10 @@ UX. Commits are GPG-signed.
   hoist, ceiling; from block 8 group, model, underlay and note; seat_row (straight row
   of seats, `commands/seating.rs`: `seating.row/block/update/count`, geom `kinds/seat.rs`). `wing_set`, `truss_run` and `group`
   are groups (children, no geometry).
+  Walls carry `openings` (doors with 1–2 leaves, passages, windows by `sill`): `wall.add_opening`
+  (`at` along the centre line or `near` a world point), `wall.update_opening`, `wall.remove_opening`
+  (`commands/opening.rs`); `core/src/wall.rs` places them on straight stretches clear of
+  the mitres, geom `kinds/wall.rs` cuts plan and mesh (3D doors stand closed in the hole).
   Battens keep position and trim in their placement (y, z); things hang on them by
   attachment. Stage commands are in `commands/stage.rs`, truss runs/nodes, load
   report and per-object plan style in `commands/rigging.rs`.
@@ -54,8 +59,15 @@ A fixture's `gdtf` is a library key, `mode` a mode name, `address` the first
 break and `extra_addresses` further breaks. `patch.rs` has footprints, ranges,
 conflicts and free-range search. Commands in `commands/fixture.rs`:
 `gdtf.import/library/remove`, `fixture.create/update/set_type/number`,
-`symbol.assign/list`, `patch.auto/check`. Weight comes from the GDTF unless set by
-hand, so load sums include it. Built-in plan symbols are SVGs in
+`symbol.assign/list`, `patch.auto/check`. `gdtf.create` makes a placeholder type
+(`stagecraft_gdtf::placeholder` writes a minimal GDTF; `FixtureType.placeholder`); a
+GDTF imported under its key replaces it. `gdtf.share_search/share_add`
+(`commands/share.rs`) use the `share::ShareProvider` the app installs at start
+(`library::install_share_provider`; login from `STAGECRAFT_SHARE_USER`/`_PASSWORD`, else
+the keychain); tests install a mock. Weight comes from the GDTF unless set by
+hand, so load sums include it. Connected load (`power.rs`): type `power_w` (GDTF or
+`gdtf.update`), fixture override `power_w`, `battery` flag on type or fixture (no mains);
+`power.report`, the fixture list's Power column with sums per circuit, W in the legend. Built-in plan symbols are SVGs in
 `crates/stagecraft-core/assets/symbols/` (front of the fixture at the top).
 
 `stagecraft-geom::gdtf` builds what views draw from the embedded GDTF and caches it

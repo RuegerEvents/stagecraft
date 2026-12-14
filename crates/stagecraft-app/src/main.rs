@@ -76,6 +76,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     load_user_catalogues();
     stagecraft_sheet::install();
+    stagecraft_ui::library::install_share_provider();
     let Some(cmd) = cli.cmd else {
         let engine = match cli.file {
             Some(f) => Engine::open(&f).map_err(|e| anyhow!("{e}"))?,

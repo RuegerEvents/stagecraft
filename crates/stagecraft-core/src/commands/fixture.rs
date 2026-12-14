@@ -32,10 +32,28 @@ pub(super) fn register(r: &mut Registry) {
     );
     r.add("gdtf.import", Kind::Edit, "Import a .gdtf file into the document's fixture type library", import);
     r.add(
+        "gdtf.create",
+        Kind::Edit,
+        "Create a placeholder fixture type (a generated GDTF: box body, weight, power, DMX modes) for a fixture without a GDTF",
+        create_placeholder,
+    );
+    r.add(
         "gdtf.library",
         Kind::Query,
         "List the fixture types in the document: modes, footprints, weight, symbol",
         library,
+    );
+    r.add(
+        "gdtf.update",
+        Kind::Edit,
+        "Set a fixture type's connected load (W) or mark it as running on a battery",
+        update_type,
+    );
+    r.add(
+        "power.report",
+        Kind::Query,
+        "Connected load of fixtures: per fixture, in total and per circuit; battery fixtures apart",
+        power_report,
     );
     r.add("gdtf.remove", Kind::Edit, "Remove a fixture type from the library (refuses while fixtures use it)", remove);
     r.add("symbol.assign", Kind::Edit, "Assign a built-in plan symbol to a fixture type, or clear it", assign_symbol);
@@ -135,11 +153,17 @@ struct CreateArgs {
     extra_addresses: Vec<AddressArg>,
     /// Fixture type key from `gdtf.library` (`Manufacturer@Name`).
     #[serde(alias = "gdtf_type", alias = "type")]
+    #[schemars(extend("x-aliases" = ["gdtf_type", "type"]))]
     gdtf: Option<String>,
     /// DMX mode of the type. Default: its first mode.
     mode: Option<String>,
     /// Weight in kg, for load sums. Default: the GDTF's weight.
     weight_kg: Option<f64>,
+    /// Connected load in W for this fixture. Default: the type's (`gdtf.update`).
+    power_w: Option<f64>,
+    /// Runs on a battery (no mains connection, no connected load). Default: as the
+    /// type says.
+    battery: Option<bool>,
 }
 
 fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
@@ -153,6 +177,7 @@ fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
     if a.weight_kg.is_some_and(|w| !(w >= 0.0 && w.is_finite())) {
         return Err(CmdError::invalid_args("weight_kg must be zero or more"));
     }
+    check_power(a.power_w)?;
     let (gdtf, mode, weight) = match &a.gdtf {
         Some(k) if !k.is_empty() => {
             let t = library_type(doc, k)?;
@@ -165,8 +190,17 @@ fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
         None => "Fixture".into(),
     };
     let p = Placement { position: a.position, rotation: a.rotation };
-    let kind =
-        ObjectKind::Fixture { fid: a.fid, cid: a.cid, gdtf, mode, address, extra_addresses: extra, weight_kg: weight };
+    let kind = ObjectKind::Fixture {
+        fid: a.fid,
+        cid: a.cid,
+        gdtf,
+        mode,
+        address,
+        extra_addresses: extra,
+        weight_kg: weight,
+        power_w: a.power_w,
+        battery: a.battery,
+    };
     insert(ctx, a.common, &name, p, kind)
 }
 
@@ -184,11 +218,27 @@ struct UpdateArgs {
     extra_addresses: Option<Vec<AddressArg>>,
     /// Fixture type key; empty string clears it. Same as `fixture.set_type`.
     #[serde(alias = "gdtf_type", alias = "type")]
+    #[schemars(extend("x-aliases" = ["gdtf_type", "type"]))]
     gdtf: Option<String>,
     /// DMX mode of the type.
     mode: Option<String>,
     /// Weight in kg; 0 or less clears it.
     weight_kg: Option<f64>,
+    /// Connected load in W for this fixture, instead of the type's.
+    power_w: Option<f64>,
+    /// `true`: runs on a battery (no connected load); `false`: on the mains even if
+    /// the type is a battery fixture.
+    battery: Option<bool>,
+    /// Drop this fixture's own `power_w` and `battery`: the type's apply again.
+    #[serde(default)]
+    power_from_type: bool,
+}
+
+fn check_power(w: Option<f64>) -> Result<(), CmdError> {
+    if w.is_some_and(|w| !(w >= 0.0 && w.is_finite())) {
+        return Err(CmdError::invalid_args("power_w must be zero or more"));
+    }
+    Ok(())
 }
 
 fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
@@ -199,6 +249,7 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
     if let Some(f) = a.fid.filter(|&f| f != 0) {
         check_fid(ctx.doc(), f, Some(a.id))?;
     }
+    check_power(a.power_w)?;
     let address = a.address.as_ref().map(AddressArg::resolve_or_clear).transpose()?;
     let extra = match &a.extra_addresses {
         Some(v) => Some(v.iter().map(|x| x.resolve_or_clear().map(|v| v.unwrap_or(0))).collect::<Result<Vec<_>, _>>()?),
@@ -213,9 +264,21 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
         apply_type(ctx.doc_mut(), a.id, key.as_deref(), a.mode.as_deref())?;
     }
     let o = ctx.doc_mut().objects.get_mut(&a.id).expect("checked");
-    let ObjectKind::Fixture { fid, cid, address: addr, extra_addresses, weight_kg, .. } = &mut o.kind else {
+    let ObjectKind::Fixture { fid, cid, address: addr, extra_addresses, weight_kg, power_w, battery, .. } =
+        &mut o.kind
+    else {
         unreachable!()
     };
+    if a.power_from_type {
+        *power_w = None;
+        *battery = None;
+    }
+    if let Some(w) = a.power_w {
+        *power_w = Some(w);
+    }
+    if let Some(b) = a.battery {
+        *battery = Some(b);
+    }
     if let Some(w) = a.weight_kg {
         *weight_kg = (w > 0.0 && w.is_finite()).then_some(w);
     }
@@ -238,7 +301,9 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
 /// What commands report about one fixture.
 fn fixture_json(doc: &Document, id: Id) -> Value {
     let o = &doc.objects[&id];
-    let ObjectKind::Fixture { fid, cid, gdtf, mode, address, weight_kg, .. } = &o.kind else { return json!({}) };
+    let ObjectKind::Fixture { fid, cid, gdtf, mode, address, weight_kg, power_w, battery, .. } = &o.kind else {
+        return json!({});
+    };
     let problems = patch::conflicts(doc).remove(&id).unwrap_or_default();
     json!({
         "id": id, "fid": fid, "cid": cid, "gdtf": gdtf, "mode": mode,
@@ -246,6 +311,9 @@ fn fixture_json(doc: &Document, id: Id) -> Value {
         "addresses": patch::address_text(o),
         "footprint": patch::footprint(doc, o),
         "weight_kg": weight_kg,
+        "power": crate::power::of(doc, o),
+        "power_w_set": power_w,
+        "battery_set": battery,
         "problems": problems,
     })
 }
@@ -296,6 +364,7 @@ struct SetTypeArgs {
     ids: Vec<Id>,
     /// Fixture type key from `gdtf.library`; empty string removes the type.
     #[serde(alias = "gdtf", alias = "type")]
+    #[schemars(extend("x-aliases" = ["gdtf", "type"]))]
     gdtf_type: String,
     /// Mode of the new type. Default: a mode with the old mode's name, else the first.
     mode: Option<String>,
@@ -395,9 +464,31 @@ pub(crate) fn import_bytes(ctx: &mut Ctx, file_name: &str, bytes: Vec<u8>, key: 
         if old.asset == t.asset {
             return Ok(json!({ "key": t.key, "unchanged": true, "type": type_json(doc, old) }));
         }
-        t.symbol = old.symbol.clone();
+        // A placeholder's symbol was a stand-in; the real GDTF brings its own.
+        if !old.placeholder {
+            t.symbol = old.symbol.clone();
+        }
+        // What the user said about the type stays: battery, and power the new GDTF
+        // does not give.
+        t.battery = old.battery;
+        if t.power_w.is_none() {
+            t.power_w = old.power_w;
+        }
     }
     let key = t.key.clone();
+    // Fixtures whose weight followed the old type follow the new one; a weight set by
+    // hand stays. Decided before the old type is gone.
+    let old_weight = ctx.doc().fixture_types.get(&key).and_then(|o| o.weight_kg);
+    let followed: Vec<Id> = ctx
+        .doc()
+        .objects
+        .values()
+        .filter(|o| {
+            matches!(&o.kind, ObjectKind::Fixture { gdtf: Some(k), weight_kg, .. }
+                if *k == key && (weight_kg.is_none() || *weight_kg == old_weight))
+        })
+        .map(|o| o.id)
+        .collect();
     let doc = ctx.doc_mut();
     let old = doc.fixture_types.insert(key.clone(), t.clone());
     if !doc.assets.contains_key(&asset.hash) {
@@ -414,6 +505,11 @@ pub(crate) fn import_bytes(ctx: &mut Ctx, file_name: &str, bytes: Vec<u8>, key: 
             .collect();
         for id in ids {
             apply_type(doc, id, Some(&key), None)?;
+        }
+        for id in followed {
+            if let Some(ObjectKind::Fixture { weight_kg, .. }) = doc.objects.get_mut(&id).map(|o| &mut o.kind) {
+                *weight_kg = t.weight_kg;
+            }
         }
     }
     let doc = ctx.doc();
@@ -453,11 +549,142 @@ fn type_json(doc: &Document, t: &FixtureType) -> Value {
         "file": doc.assets.get(&t.asset).map(|a| a.file_name.clone()),
         "bytes": doc.assets.get(&t.asset).map(|a| a.size),
         "warnings": t.warnings.len(),
+        "placeholder": t.placeholder,
+        "battery": t.battery,
     })
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct NoArgs {}
+
+#[derive(Deserialize, JsonSchema)]
+struct PlaceholderMode {
+    /// Mode name, e.g. `8 channel`.
+    name: String,
+    /// DMX channels, 1–512. Channel 1 is the dimmer.
+    channels: u32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PlaceholderArgs {
+    /// Manufacturer, e.g. `Astera`.
+    manufacturer: String,
+    /// Fixture type name, e.g. `QuikSpot`.
+    name: String,
+    /// Long name. Default: manufacturer and name.
+    long_name: Option<String>,
+    /// Library key. Default `Manufacturer@Name`. Running it again on a placeholder's key
+    /// replaces that placeholder (its fixtures keep FID, address and position); a type
+    /// read from a real GDTF is never replaced. Importing the real GDTF under this key
+    /// later (`gdtf.import` with `key`, `gdtf.share_add`) replaces the placeholder.
+    key: Option<String>,
+    /// Body size: length along x (a bar's long side), width y, height z; mm. Default
+    /// 300, 300, 400. The body hangs below the hanging point, the beam points down.
+    size_mm: Option<[f64; 3]>,
+    /// Weight, kg, for load sums. Default: unknown.
+    weight_kg: Option<f64>,
+    /// Power, W. Default: unknown.
+    power_w: Option<f64>,
+    /// Runs on a battery (no connected load). Default false.
+    #[serde(default)]
+    battery: bool,
+    /// Beam angle, degrees. Default 25.
+    beam_angle: Option<f64>,
+    /// DMX modes. Default: one mode `1 channel` (dimmer).
+    #[serde(default)]
+    modes: Vec<PlaceholderMode>,
+    /// Built-in plan symbol (`symbol.list`), `suggested`, or empty for the outline of
+    /// the box. Default: the suggestion from the name (`follow` → followspot …), else
+    /// the box outline.
+    symbol: Option<String>,
+}
+
+/// A GUID that depends on the key only, so the same placeholder gets the same file.
+fn placeholder_id(key: &str) -> String {
+    let h = crate::asset::hash_hex(format!("stagecraft placeholder {key}").as_bytes());
+    let mut bytes = [0u8; 16];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).unwrap_or(0);
+    }
+    uuid::Builder::from_random_bytes(bytes).into_uuid().to_string()
+}
+
+fn create_placeholder(ctx: &mut Ctx, a: PlaceholderArgs) -> CmdResult {
+    let manufacturer = a.manufacturer.trim().to_owned();
+    let name = a.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(CmdError::invalid_args("`name` must not be empty"));
+    }
+    let key = match a.key.as_deref().map(str::trim) {
+        Some(k) if !k.is_empty() => k.to_owned(),
+        _ => fixture_type::key_for(&manufacturer, &name),
+    };
+    if let Some(old) = ctx.doc().fixture_types.get(&key)
+        && !old.placeholder
+    {
+        return Err(CmdError::invalid(format!(
+            "{key} is a fixture type read from a GDTF; give the placeholder another `key`"
+        )));
+    }
+    let size = a.size_mm.unwrap_or([300.0, 300.0, 400.0]);
+    if size.iter().any(|v| !v.is_finite() || *v <= 0.0 || *v > 20_000.0) {
+        return Err(CmdError::invalid_args("size_mm: three lengths above 0 and up to 20000 mm"));
+    }
+    for (what, v) in [("weight_kg", a.weight_kg), ("power_w", a.power_w)] {
+        if v.is_some_and(|v| !v.is_finite() || v < 0.0) {
+            return Err(CmdError::invalid_args(format!("{what} must be 0 or more")));
+        }
+    }
+    let beam = a.beam_angle.unwrap_or(25.0);
+    if !(0.5..=179.0).contains(&beam) {
+        return Err(CmdError::invalid_args("beam_angle: 0.5 to 179 degrees"));
+    }
+    let mut modes: Vec<(String, u32)> = Vec::new();
+    for m in &a.modes {
+        let n = m.name.trim();
+        if n.is_empty() || !(1..=512).contains(&m.channels) {
+            return Err(CmdError::invalid_args("modes: each needs a name and 1 to 512 channels"));
+        }
+        if modes.iter().any(|(o, _)| o == n) {
+            return Err(CmdError::invalid_args(format!("modes: `{n}` twice")));
+        }
+        modes.push((n.to_owned(), m.channels));
+    }
+    if modes.is_empty() {
+        modes.push(("1 channel".into(), 1));
+    }
+    let long_name = a.long_name.clone().unwrap_or_else(|| format!("{manufacturer} {name}").trim().to_owned());
+    let spec = stagecraft_gdtf::placeholder::Placeholder {
+        manufacturer: manufacturer.clone(),
+        name: name.clone(),
+        long_name,
+        description: "Placeholder generated by StageCraft".into(),
+        fixture_type_id: placeholder_id(&key),
+        size_m: size.map(|v| (v / 1000.0) as f32),
+        weight_kg: a.weight_kg.map(|v| v as f32),
+        power_w: a.power_w.map(|v| v as f32),
+        beam_angle: beam as f32,
+        modes,
+    };
+    let bytes = stagecraft_gdtf::placeholder::write(&spec);
+    let clean = |s: &str| s.replace(['/', '\\', ':'], "_");
+    let file_name = format!("{}@{} (placeholder).gdtf", clean(&manufacturer), clean(&name));
+    import_bytes(ctx, &file_name, bytes, Some(&key))?;
+    let t = &ctx.doc().fixture_types[&key];
+    let symbol = match a.symbol.as_deref() {
+        Some(s) => symbol_arg(t, s)?,
+        None => t.suggested_symbol.clone(),
+    };
+    let t = ctx.doc_mut().fixture_types.get_mut(&key).expect("just imported");
+    t.placeholder = true;
+    t.symbol = symbol;
+    // The arguments describe the whole placeholder: nothing carries over from the
+    // one it replaces.
+    t.battery = a.battery;
+    t.power_w = a.power_w;
+    let doc = ctx.doc();
+    Ok(json!({ "key": key, "type": type_json(doc, &doc.fixture_types[&key]) }))
+}
 
 fn library(ctx: &mut Ctx, _: NoArgs) -> CmdResult {
     let doc = ctx.doc();
@@ -469,6 +696,7 @@ fn library(ctx: &mut Ctx, _: NoArgs) -> CmdResult {
 struct RemoveArgs {
     /// Fixture type key.
     #[serde(alias = "gdtf_type", alias = "key")]
+    #[schemars(extend("x-aliases" = ["gdtf_type", "key"]))]
     r#type: String,
     /// Remove it even if fixtures use it; they lose their type.
     #[serde(default)]
@@ -500,6 +728,7 @@ fn remove(ctx: &mut Ctx, a: RemoveArgs) -> CmdResult {
 struct AssignArgs {
     /// Fixture type key.
     #[serde(alias = "type", alias = "gdtf")]
+    #[schemars(extend("x-aliases" = ["type", "gdtf"]))]
     gdtf_type: String,
     /// Built-in symbol name (`symbol.list`), `suggested` for the type's suggestion,
     /// or empty to clear (the GDTF's own top view or the silhouette then draws).
@@ -507,9 +736,10 @@ struct AssignArgs {
     symbol: String,
 }
 
-fn assign_symbol(ctx: &mut Ctx, a: AssignArgs) -> CmdResult {
-    let t = library_type(ctx.doc(), &a.gdtf_type)?;
-    let name = match a.symbol.trim() {
+/// A symbol argument: empty = none, `suggested` = the type's suggestion, else a
+/// built-in name.
+fn symbol_arg(t: &FixtureType, symbol: &str) -> Result<Option<String>, CmdError> {
+    Ok(match symbol.trim() {
         "" => None,
         "suggested" => Some(t.suggested_symbol.clone().ok_or_else(|| CmdError::invalid("the type has no suggestion"))?),
         s if SYMBOLS.iter().any(|(n, _)| *n == s) => Some(s.to_owned()),
@@ -517,7 +747,12 @@ fn assign_symbol(ctx: &mut Ctx, a: AssignArgs) -> CmdResult {
             let names: Vec<&str> = SYMBOLS.iter().map(|(n, _)| *n).collect();
             return Err(CmdError::invalid_args(format!("no symbol `{s}`; symbols: {}", names.join(", "))));
         }
-    };
+    })
+}
+
+fn assign_symbol(ctx: &mut Ctx, a: AssignArgs) -> CmdResult {
+    let t = library_type(ctx.doc(), &a.gdtf_type)?;
+    let name = symbol_arg(t, &a.symbol)?;
     let t = ctx.doc_mut().fixture_types.get_mut(&a.gdtf_type).expect("checked");
     t.symbol = name;
     Ok(json!({ "type": a.gdtf_type, "symbol": symbol_source(t) }))
@@ -620,4 +855,62 @@ fn check(ctx: &mut Ctx, _: NoArgs) -> CmdResult {
         "fixtures": fixtures.len(),
         "without_type": untyped,
     }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct UpdateTypeArgs {
+    /// Fixture type key from `gdtf.library` (`Manufacturer@Name`).
+    key: String,
+    /// Connected load, W. Importing a GDTF that gives one replaces it.
+    power_w: Option<f64>,
+    /// Runs on a battery: its fixtures need no mains and count for no connected load.
+    battery: Option<bool>,
+}
+
+fn update_type(ctx: &mut Ctx, a: UpdateTypeArgs) -> CmdResult {
+    let key = library_type(ctx.doc(), &a.key)?.key.clone();
+    check_power(a.power_w)?;
+    if a.power_w.is_none() && a.battery.is_none() {
+        return Err(CmdError::invalid_args("give `power_w` or `battery`"));
+    }
+    let t = ctx.doc_mut().fixture_types.get_mut(&key).expect("checked");
+    if let Some(w) = a.power_w {
+        t.power_w = Some(w);
+    }
+    if let Some(b) = a.battery {
+        t.battery = b;
+    }
+    let doc = ctx.doc();
+    Ok(json!({ "key": key, "type": type_json(doc, &doc.fixture_types[&key]) }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PowerReportArgs {
+    /// Fixtures to count. Default: every fixture.
+    #[serde(default)]
+    ids: Vec<Id>,
+}
+
+fn power_report(ctx: &mut Ctx, a: PowerReportArgs) -> CmdResult {
+    let doc = ctx.doc();
+    ensure_exists(doc, &a.ids)?;
+    let mut fixtures: Vec<&crate::model::Object> = if a.ids.is_empty() {
+        doc.objects.values().filter(|o| matches!(o.kind, ObjectKind::Fixture { .. })).collect()
+    } else {
+        a.ids.iter().map(|id| &doc.objects[id]).filter(|o| matches!(o.kind, ObjectKind::Fixture { .. })).collect()
+    };
+    let fid = |o: &crate::model::Object| match o.kind {
+        ObjectKind::Fixture { fid, .. } => fid.unwrap_or(u32::MAX),
+        _ => u32::MAX,
+    };
+    fixtures.sort_by(|a, b| fid(a).cmp(&fid(b)).then_with(|| a.name.cmp(&b.name)));
+    let report = crate::power::report(doc, fixtures.iter().copied());
+    let list: Vec<Value> = fixtures
+        .iter()
+        .map(|o| {
+            json!({ "id": o.id, "fid": fid(o).ne(&u32::MAX).then(|| fid(o)), "name": o.name,
+                "circuit": o.attrs.get("circuit"), "power": crate::power::of(doc, o) })
+        })
+        .collect();
+    Ok(json!({ "total": report.total, "circuits": report.circuits, "fixtures": list }))
 }

@@ -30,7 +30,8 @@ pub trait ShareBackend: Send {
     fn download(&mut self, entry: &ShareEntry) -> Result<PathBuf, String>;
 }
 
-/// The real GDTF Share with its disk cache and the keychain login.
+/// The real GDTF Share with its disk cache and the login from the environment or the
+/// keychain.
 pub struct LiveShare {
     client: ShareClient,
     login: Option<Result<(), String>>,
@@ -58,14 +59,9 @@ impl LiveShare {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// The login from STAGECRAFT_SHARE_USER/STAGECRAFT_SHARE_PASSWORD, else the keychain.
 fn login(c: &mut ShareClient) -> Result<(), String> {
-    c.login_from_keychain().map_err(|e| explain(&e))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn login(_: &mut ShareClient) -> Result<(), String> {
-    Err(t("share.no_keychain").to_owned())
+    c.login_auto().map_err(|e| explain(&e))
 }
 
 /// A user-facing message for a GDTF Share error.
@@ -107,6 +103,64 @@ impl ShareBackend for LiveShare {
         stagecraft_core::file::write_atomic(&path, &bytes).map_err(|e| e.message)?;
         Ok(path)
     }
+}
+
+/// GDTF Share for the core commands `gdtf.share_search` / `gdtf.share_add`: a
+/// [`LiveShare`] of its own behind a mutex (calls block; the library panel keeps its
+/// worker threads).
+struct ShareCommands(Mutex<LiveShare>);
+
+fn hit(e: &ShareEntry) -> stagecraft_core::share::ShareHit {
+    stagecraft_core::share::ShareHit {
+        rid: e.rid,
+        manufacturer: e.manufacturer.clone(),
+        fixture: e.fixture.clone(),
+        revision: e.revision.clone(),
+        uuid: e.uuid.clone(),
+        last_modified: e.last_modified,
+        creator: e.creator.clone(),
+        uploader: e.uploader.clone(),
+        version: e.version.clone(),
+        rating: e.rating,
+        filesize: e.filesize,
+        modes: e
+            .modes
+            .iter()
+            .map(|m| stagecraft_core::share::ShareHitMode { name: m.name.clone(), footprint: m.dmx_footprint })
+            .collect(),
+    }
+}
+
+impl stagecraft_core::share::ShareProvider for ShareCommands {
+    fn search(
+        &self,
+        query: &str,
+        latest_only: bool,
+        refresh: bool,
+    ) -> Result<Vec<stagecraft_core::share::ShareHit>, String> {
+        let list = self.0.lock().unwrap_or_else(|e| e.into_inner()).list(refresh)?;
+        let latest: std::collections::HashSet<u64> = share::latest_revisions(&list).iter().map(|e| e.rid).collect();
+        Ok(share::search(&list, query).into_iter().filter(|e| !latest_only || latest.contains(&e.rid)).map(hit).collect())
+    }
+
+    fn download(&self, rid: u64) -> Result<(String, Vec<u8>), String> {
+        let mut live = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // The name comes from the list entry; without a list the rid names the file.
+        let entry = live
+            .client
+            .cached_list()
+            .and_then(|l| l.into_iter().find(|e| e.rid == rid))
+            .unwrap_or_else(|| ShareEntry { rid, manufacturer: "GDTF Share".into(), fixture: format!("rid {rid}"), ..Default::default() });
+        let path = live.download(&entry)?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((file_name(&entry), bytes))
+    }
+}
+
+/// Install GDTF Share for the core commands (app start: GUI, serve, MCP and exec).
+pub fn install_share_provider() {
+    let live = LiveShare::new(LiveShare::default_cache_dir());
+    stagecraft_core::share::install(Arc::new(ShareCommands(Mutex::new(live))));
 }
 
 /// `Manufacturer@Fixture@Revision.gdtf` without path separators.
@@ -262,6 +316,8 @@ fn sample(key: &str) -> Object {
             address: None,
             extra_addresses: Vec::new(),
             weight_kg: None,
+            power_w: None,
+            battery: None,
         },
         style: Default::default(),
         attrs: Default::default(),
@@ -386,13 +442,15 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         let active = s.ui.options.fixture_type == ft.key;
         let (r, cells, ink) = listview::row(ui, &cols, active, &format!("Fixture type {}", ft.key));
         symbol_preview(ui, &doc, &ft.key, cells[0].shrink(2.0), ink);
-        listview::cell(ui, cells[1], &ft.name, ink, false);
+        let name = if ft.placeholder { tf("library.placeholder_name", &[("name", &ft.name)]) } else { ft.name.clone() };
+        listview::cell(ui, cells[1], &name, ink, false);
         listview::cell_dim(ui, cells[2], &ft.modes.len().to_string(), ink, active, true);
         let kg = ft.weight_kg.map_or_else(|| "–".to_owned(), crate::lengths::fmt_number);
         listview::cell_dim(ui, cells[3], &kg, ink, active, true);
         listview::cell_dim(ui, cells[4], &used(&ft.key).to_string(), ink, active, true);
+        let placeholder = if ft.placeholder { format!("\n{}", t("library.placeholder_tip")) } else { String::new() };
         if r.on_hover_text(format!(
-            "{}\n{}",
+            "{}{placeholder}\n{}",
             if ft.long_name.is_empty() { &ft.name } else { &ft.long_name },
             t("library.pick_tip")
         ))

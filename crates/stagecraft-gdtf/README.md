@@ -89,12 +89,19 @@ Each model mesh is loaded from `models/gltf/<File>.glb`, else `models/3ds/<File>
 Conventional, Pigtail and the `1_1` variants). See the GDTF rows in `docs/spec/decisions.md` for the
 exceptions (wrong dimensions, wrong up axis).
 
+## Placeholders
+
+`placeholder::write(&Placeholder { .. })` makes a minimal GDTF for a fixture without
+one: a box body hanging below the origin with a beam at its bottom, weight, power and
+modes with a channel count (channel 1 Dimmer, then `Channel2` …). The same input gives
+the same bytes. Core's `gdtf.create` uses it.
+
 ## GDTF Share (`share`, `keychain` features)
 
 ```rust
 use stagecraft_gdtf::share::{self, ShareClient};
 let mut c = ShareClient::new(cache_dir);       // <cache>/list.json, <cache>/files/<rid>.gdtf
-c.login_from_keychain()?;                      // keychain service "StageCraft GDTF Share"
+c.login_auto()?;      // STAGECRAFT_SHARE_USER/_PASSWORD, else keychain "StageCraft GDTF Share"
 let list = c.list(Duration::from_secs(86400))?;     // Vec<ShareEntry>, cached
 let hits = share::search(&list, "robe spikie");     // all words, newest first
 let newest = share::latest_revisions(&list);

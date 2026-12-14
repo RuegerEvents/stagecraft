@@ -56,8 +56,10 @@ impl UiRegistry {
         A: DeserializeOwned + JsonSchema + 'static,
     {
         assert!(self.get(name).is_none(), "ui command `{name}` registered twice");
+        let schema = std::sync::OnceLock::new();
         let run: RunFn = Box::new(move |ctx, args| {
             let args = if args.is_null() { Value::Object(Default::default()) } else { args };
+            stagecraft_core::command::check_fields(name, schema.get_or_init(schema_of::<A>), &args)?;
             let a: A = serde_json::from_value(args).map_err(|e| CmdError::invalid_args(format!("{name}: {e}")))?;
             f(ctx, a)
         });

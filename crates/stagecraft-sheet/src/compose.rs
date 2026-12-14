@@ -11,6 +11,7 @@ use stagecraft_core::sheet::{
     LabelTemplate, Sheet, Side, TagLines, TextAlign, TitleBlock, TitleItem, ViewKind, Viewport, base64_decode,
 };
 use stagecraft_core::units::{Language, LengthFormat};
+use stagecraft_core::power::{self, Power};
 use stagecraft_core::{Id, geom};
 use stagecraft_geom::section::Plane;
 use stagecraft_geom::{Detail, FillClass, LineClass, MaterialClass, PlanPrim, PlanStyle, TextAnchor, math};
@@ -659,13 +660,17 @@ fn fixture_table(doc: &Document, vp: &Viewport) -> (Vec<Prim>, [P2; 2]) {
         "col_type",
         "col_mode",
         "col_channels",
+        "col_power",
         "col_address",
         "col_gel",
         "col_circuit",
         "col_note",
     ]
     .map(|k| tr(lang, k));
-    let rows: Vec<[String; 9]> = fixtures_of(doc, vp)
+    let fixtures = fixtures_of(doc, vp);
+    let rows: Vec<[String; 10]> = fixtures
+        .iter()
+        .copied()
         .into_iter()
         .map(|o| {
             let ObjectKind::Fixture { fid, .. } = &o.kind else { unreachable!() };
@@ -676,6 +681,7 @@ fn fixture_table(doc: &Document, vp: &Viewport) -> (Vec<Prim>, [P2; 2]) {
                 fixture_type(doc, o),
                 labels::mode_name(doc, o),
                 stagecraft_core::patch::mode(doc, o).map(|m| m.footprint_text()).unwrap_or_default(),
+                power_text(lang, power::of(doc, o)),
                 stagecraft_core::patch::address_text(o),
                 a("gel"),
                 a("circuit"),
@@ -715,7 +721,51 @@ fn fixture_table(doc: &Document, vp: &Viewport) -> (Vec<Prim>, [P2; 2]) {
         out.push(Prim::line([min[0], y], [max[0], y], Pen::solid(if r == 1 { 0.35 } else { 0.13 })));
     }
     out.push(Prim::rect(min, max, Some(Pen::solid(0.35)), None));
-    (out, [min, max])
+    // Connected load under the table: the total, then per circuit once circuits
+    // are given.
+    let mut lo = min;
+    let report = power::report(doc, fixtures.iter().copied());
+    if report.total.fixtures + report.total.battery > 0 {
+        let mut lines = vec![(power_sum_line(lang, tr(lang, "power_total"), &report.total), true)];
+        if report.circuits.keys().any(|c| !c.is_empty()) {
+            for (c, sum) in &report.circuits {
+                let name = if c.is_empty() { tr(lang, "no_circuit").to_owned() } else { format!("{} {c}", tr(lang, "circuit")) };
+                lines.push((power_sum_line(lang, &name, sum), false));
+            }
+        }
+        for (i, (text, bold)) in lines.into_iter().enumerate() {
+            let y = min[1] - row_h * (i as f64 + 1.0) + 1.3;
+            let mut t = Prim::text([min[0] + pad, y], text, size);
+            if let Prim::Text { bold: b, .. } = &mut t {
+                *b = bold;
+            }
+            out.push(t);
+            lo[1] = y - 1.3;
+        }
+    }
+    (out, [lo, max])
+}
+
+/// A fixture's power for lists: `120 W`, `Battery`, or nothing when unknown.
+fn power_text(lang: Language, p: Power) -> String {
+    match p {
+        Power::Watts(w) => power::watts_text(lang, w),
+        Power::Battery => tr(lang, "battery").to_owned(),
+        Power::Unknown => String::new(),
+    }
+}
+
+/// `Connected load: 1.640 W (4 on battery, 1 without a value)`.
+fn power_sum_line(lang: Language, label: &str, s: &power::Sum) -> String {
+    let mut extra = Vec::new();
+    if s.battery > 0 {
+        extra.push(format!("{} {}", s.battery, tr(lang, "power_battery")));
+    }
+    if s.unknown > 0 {
+        extra.push(format!("{} {}", s.unknown, tr(lang, "power_unknown")));
+    }
+    let extra = if extra.is_empty() { String::new() } else { format!("  ({})", extra.join(", ")) };
+    format!("{label}: {}{extra}", power::watts_text(lang, s.watts))
 }
 
 /// Placeholder values for title blocks.
@@ -907,19 +957,27 @@ fn title_block(doc: &Document, sheet: &Sheet, tb: &TitleBlock, origin: P2, out: 
 }
 
 fn legend(doc: &Document, sheet: &Sheet, right: f64, bottom: f64, width: f64, out: &mut Vec<Prim>) {
-    // Type name → (count, a fixture of that type for its symbol, footprint if all agree).
-    let mut counts: BTreeMap<String, (usize, Id, Option<String>)> = BTreeMap::new();
+    // Type name → (count, a fixture of that type for its symbol, footprint if all
+    // agree, power if all agree, their power sum).
+    let mut counts: BTreeMap<String, (usize, Id, Option<String>, Option<Power>, power::Sum)> = BTreeMap::new();
+    let mut total_power = power::Sum::default();
     let mut seen: Vec<Id> = Vec::new();
     for vp in sheet.viewports.iter().filter(|v| matches!(v.view, ViewKind::Plan | ViewKind::PlanFrom3d { .. })) {
         for o in fixtures_of(doc, vp) {
             if !seen.contains(&o.id) {
                 seen.push(o.id);
                 let fp = stagecraft_core::patch::mode(doc, o).map(|m| m.footprint_text());
-                let e = counts.entry(fixture_type(doc, o)).or_insert((0, o.id, fp.clone()));
+                let p = power::of(doc, o);
+                let e = counts.entry(fixture_type(doc, o)).or_insert((0, o.id, fp.clone(), Some(p), Default::default()));
                 e.0 += 1;
                 if e.2 != fp {
                     e.2 = None;
                 }
+                if e.3 != Some(p) {
+                    e.3 = None;
+                }
+                e.4.add(p);
+                total_power.add(p);
             }
         }
     }
@@ -958,6 +1016,9 @@ fn legend(doc: &Document, sheet: &Sheet, right: f64, bottom: f64, width: f64, ou
     let total: usize = counts.values().map(|c| c.0).sum();
     let word = tr(lang, if total == 1 { "fixture" } else { "fixtures" });
     let mut summary = if counts.is_empty() { String::new() } else { format!("{total} {word}") };
+    if total_power.fixtures > 0 {
+        summary = format!("{summary} · {}", power::watts_text(lang, total_power.watts));
+    }
     if seats > 0 {
         let seat_word = tr(lang, if seats == 1 { "seat" } else { "seats" });
         let sep = if summary.is_empty() { "" } else { " · " };
@@ -968,14 +1029,27 @@ fn legend(doc: &Document, sheet: &Sheet, right: f64, bottom: f64, width: f64, ou
         *h = HAlign::Right;
     }
     out.push(tt);
-    for (i, (name, (n, example, footprint))) in counts.iter().enumerate() {
+    for (i, (name, (n, example, footprint, each, sum))) in counts.iter().enumerate() {
         let y = max[1] - head - row * (i as f64 + 1.0);
         legend_symbol(doc, *example, [min[0] + 6.0, y + row / 2.0], out);
         let mut label = name.clone();
+        let mut facts = Vec::new();
         if let Some(fp) = footprint {
-            label = format!("{label}  ({fp} {})", tr(lang, "channels"));
+            facts.push(format!("{fp} {}", tr(lang, "channels")));
         }
-        let count = format!("× {n}");
+        match each {
+            Some(Power::Watts(w)) => facts.push(power::watts_text(lang, *w)),
+            Some(Power::Battery) => facts.push(tr(lang, "battery").to_owned()),
+            _ => {}
+        }
+        if !facts.is_empty() {
+            label = format!("{label}  ({})", facts.join(", "));
+        }
+        let count = if sum.fixtures > 0 && sum.watts > 0.0 {
+            format!("× {n}  = {}", power::watts_text(lang, sum.watts))
+        } else {
+            format!("× {n}")
+        };
         let room = width - 12.0 - 3.0 - text_width(&count, text, false) - 3.0;
         let w = text_width(&label, text, false);
         let size = if w > room && room > 0.0 { text * room / w } else { text };

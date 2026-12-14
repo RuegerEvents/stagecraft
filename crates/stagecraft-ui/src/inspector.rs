@@ -406,13 +406,35 @@ fn kind_fields(ui: &mut Ui, s: &mut Studio, ty: &str, objs: &[&Object], sel: &[I
                 "fixture.update",
                 "weight_kg",
             );
+            // Connected load: what counts (the fixture's own or its type's); typing a
+            // value sets the fixture's own.
+            let power_doc = doc.clone();
+            num(
+                ui,
+                s,
+                objs,
+                sel,
+                "inspector.power",
+                "fixture_power",
+                |o| match stagecraft_core::power::of(&power_doc, o) {
+                    stagecraft_core::power::Power::Watts(w) => Some(w),
+                    _ => Some(0.0),
+                },
+                "fixture.update",
+                "power_w",
+            );
+            let battery: Vec<bool> =
+                objs.iter().map(|o| stagecraft_core::power::of(&doc, o) == stagecraft_core::power::Power::Battery).collect();
+            let current = battery.first().copied().filter(|b| battery.iter().all(|x| x == b));
+            flag(ui, s, sel, "inspector.battery", current, "fixture.update", "battery");
         }
         _ => crate::inspector::stage_fields(ui, s, ty, objs, sel),
     }
 }
 
 /// Arguments of [`num`] fields that are not lengths.
-const NOT_LENGTHS: [&str; 7] = ["number", "fullness", "max_load", "kg_per_m", "weight_kg", "capacity_kg", "count"];
+const NOT_LENGTHS: [&str; 8] =
+    ["number", "fullness", "max_load", "kg_per_m", "weight_kg", "capacity_kg", "count", "power_w"];
 
 /// A number field over the selection: shown when all agree, applied to all.
 #[allow(clippy::too_many_arguments)]

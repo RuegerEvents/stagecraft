@@ -343,6 +343,9 @@ pub static META: &[Meta] = &[
     m("ui.set_tool", Draw, "dimension").preset(r#"{"tool":"dimension"}"#, "cmd.tool.dimension").key("D"),
     m("wall.create", Draw, "wall").hidden(),
     m("wall.update", Draw, "wall").one(&["wall"]),
+    m("wall.add_opening", Draw, "door").one(&["wall"]),
+    m("wall.update_opening", Draw, "door").one(&["wall"]),
+    m("wall.remove_opening", Draw, "trash-2").one(&["wall"]),
     m("floor.create", Draw, "floor").hidden(),
     m("floor.update", Draw, "floor").one(&["floor"]),
     // Sketch
@@ -424,6 +427,7 @@ pub static META: &[Meta] = &[
     m("fixture.number", Lighting, "hash").sel(FIX),
     m("patch.auto", Lighting, "wand-sparkles").on(FIX).need(Need::Fixtures),
     m("patch.check", Lighting, "triangle-alert").need(Need::Fixtures),
+    m("power.report", Lighting, "zap").need(Need::Fixtures),
     m("ui.set_label_template", Lighting, "tag"),
     // Sheets
     m("sheet.create", Sheets, "plus"),
@@ -462,6 +466,10 @@ pub static META: &[Meta] = &[
     m("gdtf.import", Library, "file-input").hidden(),
     m("gdtf.library", Library, "library").hidden(),
     m("gdtf.remove", Library, "trash-2").need(Need::FixtureTypes),
+    m("gdtf.create", Library, "fixture"),
+    m("gdtf.update", Library, "zap"),
+    m("gdtf.share_search", Library, "search").hidden(),
+    m("gdtf.share_add", Library, "cloud-download"),
     m("symbol.assign", Library, "fixture").need(Need::FixtureTypes),
     m("symbol.list", Library, "list").hidden(),
     // Tags & Layers

@@ -41,6 +41,13 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("col_gel", "Gel", "Farbe"),
     ("col_circuit", "Circuit", "Stromkreis"),
     ("col_note", "Note", "Notiz"),
+    ("col_power", "Power", "Leistung"),
+    ("battery", "Battery", "Akku"),
+    ("power_total", "Connected load", "Anschlusswert gesamt"),
+    ("power_battery", "on battery", "mit Akku"),
+    ("power_unknown", "without a value", "ohne Angabe"),
+    ("circuit", "Circuit", "Stromkreis"),
+    ("no_circuit", "No circuit", "Ohne Stromkreis"),
     ("notes", "Notes", "Anmerkungen"),
     // Views.
     ("view_plan", "Plan", "Grundriss"),

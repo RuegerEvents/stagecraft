@@ -277,7 +277,7 @@ fn kind_updates_change_only_their_type() {
     run(&mut e, "floor.update", json!({ "id": f, "thickness": 40 }));
     assert_eq!(
         e.doc().objects[&w].kind,
-        ObjectKind::Wall { path: vec![[0.0, 0.0], [1000.0, 0.0]], height: 2500.0, thickness: 100.0 }
+        ObjectKind::Wall { path: vec![[0.0, 0.0], [1000.0, 0.0]], height: 2500.0, thickness: 100.0, openings: vec![] }
     );
     assert_eq!(e.doc().objects[&t].kind, ObjectKind::Truss { length: 3000.0, profile: "F44P".into() });
     assert!(matches!(e.doc().objects[&f].kind, ObjectKind::Floor { thickness: 40.0, .. }));
@@ -476,4 +476,93 @@ fn every_new_kind_survives_save_and_load() {
     let back: stagecraft_core::Document = serde_json::from_str(&text).unwrap();
     assert_eq!(back, doc);
     assert_eq!(back.objects[&p].style.line.as_deref(), Some("thick"));
+}
+
+#[test]
+fn unknown_arguments_are_refused() {
+    let mut e = Engine::new();
+    // Top level: the error names the field and what is allowed; nothing changes.
+    let err = e.execute("note.create", json!({ "text": "A", "at": [0, 0], "colour": "red" })).unwrap_err();
+    assert_eq!(err.code, "invalid_args");
+    assert!(err.message.contains("unknown argument `colour`") && err.message.contains("allowed:"), "{err}");
+    assert!(err.message.contains("leader"), "lists the known fields: {err}");
+    assert_eq!(e.doc().objects.len(), 0);
+    // Fields of a flattened struct (`layer`, `tags`) and serde aliases still pass.
+    run(&mut e, "note.create", json!({ "text": "A", "at": [0, 0], "tags": ["x"] }));
+    let f = id(&run(&mut e, "fixture.create", json!({ "fid": 1 })));
+    let err = e.execute("fixture.set_type", json!({ "ids": [f], "type": "Nope@Nope" })).unwrap_err();
+    assert_eq!(err.code, "not_found", "the alias `type` is a known field: {err}");
+    // Nested: a typo inside a batch step is refused and the batch rolls back.
+    let before = e.doc().objects.len();
+    let err = e
+        .execute(
+            "batch",
+            json!({ "commands": [
+                { "command": "note.create", "args": { "text": "B", "at": [0, 0] } },
+                { "command": "note.create", "arg": { "text": "C", "at": [0, 0] } }
+            ] }),
+        )
+        .unwrap_err();
+    assert!(err.message.contains("unknown argument `arg` in `commands[1]`"), "{err}");
+    assert_eq!(e.doc().objects.len(), before);
+    // Inside a step's own args.
+    let err = e
+        .execute("batch", json!({ "commands": [{ "command": "note.update", "args": { "id": f, "pos": [1, 2] } }] }))
+        .unwrap_err();
+    assert!(err.message.contains("unknown argument `pos`"), "{err}");
+}
+
+#[test]
+fn every_schema_accepts_its_own_property_names() {
+    // A property the schema lists is never refused as unknown (checks flatten,
+    // options and enums through the walker).
+    for c in registry().entries() {
+        let schema = c.schema();
+        let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else { continue };
+        let args: serde_json::Map<String, Value> = props.keys().map(|k| (k.clone(), Value::Null)).collect();
+        if let Err(e) = stagecraft_core::command::check_fields(c.name, &schema, &Value::Object(args)) {
+            panic!("{}: {e}", c.name);
+        }
+    }
+}
+
+#[test]
+fn notes_move_and_turn_with_their_leader_end_kept() {
+    let mut e = Engine::new();
+    let n = id(&run(&mut e, "note.create", json!({ "text": "Door", "at": [0, 0], "leader": [1000, -500] })));
+    run(&mut e, "note.update", json!({ "id": n, "at": [2000, 3000], "rotation": 90 }));
+    let o = &e.doc().objects[&n];
+    assert!(close(o.placement.position, [2000.0, 3000.0, 0.0]), "{:?}", o.placement);
+    assert_eq!(o.placement.rotation[2], 90.0);
+    let ObjectKind::Note { leader: Some(l), .. } = &o.kind else { panic!("leader kept") };
+    let w = geom::world_placement(e.doc(), n).unwrap();
+    let end = geom::placement_to_affine(&w).transform_point3(glam::DVec3::new(l[0], l[1], 0.0));
+    assert!((end.x - 1000.0).abs() < 1e-6 && (end.y + 500.0).abs() < 1e-6, "{end:?}");
+}
+
+#[test]
+fn doors_go_into_walls_by_distance_or_nearest_point() {
+    let mut e = Engine::new();
+    let w = id(&run(&mut e, "wall.create", json!({ "path": [[0, 0], [6000, 0], [6000, 4000]], "height": 4000, "thickness": 300 })));
+    let r = run(&mut e, "wall.add_opening", json!({ "id": w, "near": [1500, 900], "width": 2000, "door": { "leaves": 2, "swing": "left" } }));
+    assert_eq!(r["index"], 0);
+    assert_eq!(r["span"], json!([500.0, 2500.0]));
+    let r = run(&mut e, "wall.add_opening", json!({ "id": w, "at": 8000, "width": 1200, "height": 1000, "sill": 900 }));
+    assert_eq!(r["stretch"], 1);
+    // Overlapping, across a corner, or past the end: refused with the reason.
+    let err = e.execute("wall.add_opening", json!({ "id": w, "at": 2000, "width": 900 })).unwrap_err();
+    assert!(err.message.contains("overlaps opening 0"), "{err}");
+    let err = e.execute("wall.add_opening", json!({ "id": w, "at": 5900, "width": 900 })).unwrap_err();
+    assert!(err.message.contains("one straight stretch"), "{err}");
+    run(&mut e, "wall.update_opening", json!({ "id": w, "index": 0, "width": 1000, "door": { "leaves": 1, "hinge": "end", "swing": "right" } }));
+    let ObjectKind::Wall { openings, .. } = &e.doc().objects[&w].kind else { panic!() };
+    assert_eq!(openings[0].width, 1000.0);
+    assert_eq!(openings[0].door.unwrap().leaves, 1);
+    // A shorter wall reports the openings that no longer fit.
+    let r = run(&mut e, "wall.update", json!({ "id": w, "path": [[0, 0], [6000, 0], [6000, 1500]] }));
+    assert_eq!(r["openings_not_fitting"][0]["index"], 1);
+    run(&mut e, "wall.remove_opening", json!({ "id": w, "index": 1 }));
+    run(&mut e, "history.undo", json!({}));
+    let ObjectKind::Wall { openings, .. } = &e.doc().objects[&w].kind else { panic!() };
+    assert_eq!(openings.len(), 2);
 }

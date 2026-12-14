@@ -249,7 +249,7 @@ fn symbols_and_library_edits() {
     run(&mut e, "symbol.assign", json!({ "gdtf_type": PROFILE, "symbol": "" }));
     assert_eq!(e.doc().fixture_types[PROFILE].symbol, None);
     let list = run(&mut e, "symbol.list", json!({}));
-    assert_eq!(list["symbols"].as_array().unwrap().len(), 11);
+    assert_eq!(list["symbols"].as_array().unwrap().len(), 12);
 
     let f = id(&run(&mut e, "fixture.create", json!({ "gdtf": PROFILE })));
     assert!(e.execute("gdtf.remove", json!({ "type": PROFILE })).is_err());
@@ -259,4 +259,176 @@ fn symbols_and_library_edits() {
     assert_eq!(e.doc().assets.len(), 2);
     run(&mut e, "history.undo", json!({}));
     assert_eq!(e.doc().assets.len(), 3);
+}
+
+#[test]
+fn placeholder_types_work_like_gdtfs_until_the_real_one_replaces_them() {
+    let mut e = Engine::new();
+    let r = run(
+        &mut e,
+        "gdtf.create",
+        json!({
+            "manufacturer": "Astera", "name": "QuikSpot", "size_mm": [120, 120, 250],
+            "weight_kg": 1.5, "power_w": 60, "modes": [{ "name": "1ch", "channels": 1 }, { "name": "8ch", "channels": 8 }]
+        }),
+    );
+    let key = "Astera@QuikSpot";
+    assert_eq!(r["key"], key);
+    let t = &r["type"];
+    assert_eq!(t["placeholder"], true);
+    assert_eq!(t["weight_kg"], 1.5);
+    assert_eq!(t["power_w"], 60.0);
+    assert_eq!(t["modes"][1]["footprint"], "8");
+    let size = t["size_mm"].as_array().unwrap();
+    assert!((size[0].as_f64().unwrap() - 120.0).abs() < 1.0, "{size:?}");
+    // Fixtures of it patch and weigh like any other.
+    let f = id(&run(&mut e, "fixture.create", json!({ "gdtf": key, "mode": "8ch", "fid": 201, "address": "1.001" })));
+    let load = run(&mut e, "object.get", json!({ "id": f }));
+    assert_eq!(load["load"]["own_kg"], 1.5);
+    // A follow spot gets the follow spot symbol from its name.
+    let fs = run(&mut e, "gdtf.create", json!({ "manufacturer": "", "name": "LED Followspot" }));
+    assert_eq!(fs["key"], "LED Followspot");
+    assert_eq!(fs["type"]["symbol"], "assigned:followspot");
+    assert_eq!(fs["type"]["modes"][0]["footprint"], "1");
+    // Running it again on the placeholder replaces it; fixtures keep their mode.
+    run(&mut e, "gdtf.create", json!({ "manufacturer": "Astera", "name": "QuikSpot", "weight_kg": 1.6,
+        "modes": [{ "name": "8ch", "channels": 8 }] }));
+    assert_eq!(e.doc().fixture_types[key].weight_kg, Some(1.6));
+    let ObjectKind::Fixture { mode, .. } = fixture(&e, f) else { panic!() };
+    assert_eq!(mode.as_deref(), Some("8ch"));
+    // A real GDTF imported under the key replaces the placeholder.
+    run(&mut e, "gdtf.import", json!({ "path": demo_gdtf("Spot 300"), "key": key }));
+    let t = &e.doc().fixture_types[key];
+    assert!(!t.placeholder);
+    assert_eq!(t.weight_kg, Some(21.0));
+    let ObjectKind::Fixture { gdtf, fid, address, .. } = fixture(&e, f) else { panic!() };
+    assert_eq!((gdtf.as_deref(), fid, address), (Some(key), Some(201), Some(1)));
+    assert_eq!(run(&mut e, "object.get", json!({ "id": f }))["load"]["own_kg"], 21.0, "weight of the real GDTF");
+    // …but never the other way round.
+    let err = e.execute("gdtf.create", json!({ "manufacturer": "Astera", "name": "QuikSpot" })).unwrap_err();
+    assert!(err.message.contains("read from a GDTF"), "{err}");
+    assert_eq!(e.execute("gdtf.create", json!({ "name": "X", "modes": [{ "name": "a", "channels": 0 }] })).unwrap_err().code, "invalid_args");
+}
+
+#[test]
+fn placeholders_survive_save_and_mvr_export() {
+    let dir = std::env::temp_dir().join(format!("stagecraft-placeholder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = Engine::new();
+    run(&mut e, "gdtf.create", json!({ "manufacturer": "Astera", "name": "QuikSpot", "weight_kg": 1.5 }));
+    run(&mut e, "fixture.create", json!({ "gdtf": "Astera@QuikSpot", "fid": 1 }));
+    let file = dir.join("p.stagecraft");
+    run(&mut e, "doc.save", json!({ "path": file }));
+    let back = Engine::open(&file).unwrap();
+    assert!(back.doc().fixture_types["Astera@QuikSpot"].placeholder);
+    let mvr = dir.join("p.mvr");
+    run(&mut e, "mvr.export", json!({ "path": mvr }));
+    let mut other = Engine::new();
+    run(&mut other, "mvr.import", json!({ "path": mvr }));
+    let t = other.doc().fixture_types.values().next().expect("type comes back from the MVR");
+    assert_eq!((t.manufacturer.as_str(), t.name.as_str(), t.weight_kg), ("Astera", "QuikSpot", Some(1.5)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+mod share {
+    use std::sync::Arc;
+
+    use serde_json::json;
+    use stagecraft_core::Engine;
+    use stagecraft_core::share::{ShareHit, ShareHitMode, ShareProvider, install};
+
+    use super::{SPOT, demo_gdtf, run};
+
+    struct Mock;
+
+    impl ShareProvider for Mock {
+        fn search(&self, query: &str, latest_only: bool, _refresh: bool) -> Result<Vec<ShareHit>, String> {
+            let all = vec![
+                ShareHit {
+                    rid: 7,
+                    manufacturer: "StageCraft Demo".into(),
+                    fixture: "Spot 300".into(),
+                    revision: "v2".into(),
+                    modes: vec![ShareHitMode { name: "Standard".into(), footprint: 16 }],
+                    ..Default::default()
+                },
+                ShareHit { rid: 6, manufacturer: "StageCraft Demo".into(), fixture: "Spot 300".into(), ..Default::default() },
+            ];
+            let q = query.to_lowercase();
+            Ok(all
+                .into_iter()
+                .filter(|h| format!("{} {}", h.manufacturer, h.fixture).to_lowercase().contains(&q))
+                .filter(|h| !latest_only || h.rid == 7)
+                .collect())
+        }
+
+        fn download(&self, rid: u64) -> Result<(String, Vec<u8>), String> {
+            match rid {
+                7 => Ok(("StageCraft Demo@Spot 300@v2.gdtf".into(), std::fs::read(demo_gdtf("Spot 300")).unwrap())),
+                _ => Err(format!("rid {rid} unknown")),
+            }
+        }
+    }
+
+    #[test]
+    fn search_and_add_through_the_installed_provider() {
+        install(Arc::new(Mock));
+        let mut e = Engine::new();
+        let r = run(&mut e, "gdtf.share_search", json!({ "query": "spot 300" }));
+        assert_eq!(r["total"], 1);
+        assert_eq!(r["hits"][0]["rid"], 7);
+        assert_eq!(r["hits"][0]["in_library"], false);
+        assert_eq!(run(&mut e, "gdtf.share_search", json!({ "query": "spot", "all_revisions": true }))["total"], 2);
+        // A placeholder is replaced when the download goes in under its key.
+        run(&mut e, "gdtf.create", json!({ "manufacturer": "Demo", "name": "Spot", "key": "Spot" }));
+        run(&mut e, "fixture.create", json!({ "gdtf": "Spot", "fid": 3 }));
+        let added = run(&mut e, "gdtf.share_add", json!({ "rid": 7, "key": "Spot" }));
+        assert_eq!(added["rid"], 7);
+        assert!(!e.doc().fixture_types["Spot"].placeholder);
+        assert_eq!(e.doc().assets.values().find(|a| a.file_name.contains("@v2")).is_some(), true);
+        run(&mut e, "gdtf.share_add", json!({ "rid": 7 }));
+        assert!(e.doc().fixture_types.contains_key(SPOT));
+        assert_eq!(run(&mut e, "gdtf.share_search", json!({ "query": "spot 300" }))["hits"][0]["in_library"], true);
+        let err = e.execute("gdtf.share_add", json!({ "rid": 99 })).unwrap_err();
+        assert!(err.message.contains("rid 99"), "{err}");
+    }
+}
+
+#[test]
+fn connected_load_comes_from_the_type_unless_the_fixture_or_a_battery_says_otherwise() {
+    let mut e = Engine::new();
+    // A placeholder without power is unknown, not 0 W.
+    run(&mut e, "gdtf.create", json!({ "manufacturer": "Generic", "name": "LED Followspot" }));
+    assert_eq!(e.doc().fixture_types["Generic@LED Followspot"].power_w, None);
+    let fs = id(&run(&mut e, "fixture.create", json!({ "gdtf": "Generic@LED Followspot", "fid": 1 })));
+    let r = run(&mut e, "power.report", json!({}));
+    assert_eq!(r["total"]["unknown"], 1);
+    // The type gets a value; the fixture follows it.
+    run(&mut e, "gdtf.update", json!({ "key": "Generic@LED Followspot", "power_w": 400 }));
+    let r = run(&mut e, "power.report", json!({}));
+    assert_eq!(r["fixtures"][0]["power"], json!({ "kind": "watts", "w": 400.0 }));
+    // A battery type counts for nothing; its fixtures say so.
+    run(&mut e, "gdtf.create", json!({ "manufacturer": "Astera", "name": "QuikSpot", "power_w": 60, "battery": true }));
+    let q = id(&run(&mut e, "fixture.create", json!({ "gdtf": "Astera@QuikSpot", "fid": 2 })));
+    // A fixture sets its own value, another runs on the mains after all.
+    let q2 = id(&run(&mut e, "fixture.create", json!({ "gdtf": "Astera@QuikSpot", "fid": 3, "battery": false })));
+    let f = run(&mut e, "fixture.update", json!({ "id": fs, "power_w": 350 }));
+    assert_eq!(f["power"]["w"], 350.0);
+    run(&mut e, "object.set_attrs", json!({ "ids": [fs], "attrs": { "circuit": "A1" } }));
+    run(&mut e, "object.set_attrs", json!({ "ids": [q2], "attrs": { "circuit": "A1" } }));
+    let r = run(&mut e, "power.report", json!({}));
+    assert_eq!(r["total"]["watts"], 410.0);
+    assert_eq!(r["total"]["battery"], 1);
+    assert_eq!(r["circuits"]["A1"]["watts"], 410.0);
+    assert_eq!(r["circuits"][""]["battery"], 1);
+    let only = run(&mut e, "power.report", json!({ "ids": [q] }));
+    assert_eq!(only["total"]["watts"], 0.0);
+    // Back to the type's value.
+    let f = run(&mut e, "fixture.update", json!({ "id": fs, "power_from_type": true }));
+    assert_eq!(f["power"]["w"], 400.0);
+    // The real GDTF replaces the placeholder: the battery flag stays.
+    run(&mut e, "gdtf.import", json!({ "path": demo_gdtf("Spot 300"), "key": "Astera@QuikSpot" }));
+    assert!(e.doc().fixture_types["Astera@QuikSpot"].battery);
+    assert!(e.execute("gdtf.update", json!({ "key": "Astera@QuikSpot" })).is_err());
+    assert!(e.execute("fixture.update", json!({ "id": fs, "power_w": -1 })).is_err());
 }

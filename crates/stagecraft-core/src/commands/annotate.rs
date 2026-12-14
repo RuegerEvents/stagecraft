@@ -398,6 +398,11 @@ struct NoteUpdateArgs {
     /// Remove the leader.
     #[serde(default)]
     no_leader: bool,
+    /// Move the note: new upper left corner of the text, world plan mm (as `at` in
+    /// `note.create`). The leader keeps pointing at the same spot.
+    at: Option<P2>,
+    /// New text angle, degrees counter-clockwise.
+    rotation: Option<f64>,
 }
 
 fn note_update(ctx: &mut Ctx, a: NoteUpdateArgs) -> CmdResult {
@@ -408,8 +413,26 @@ fn note_update(ctx: &mut Ctx, a: NoteUpdateArgs) -> CmdResult {
     };
     check_note(a.text.as_deref().unwrap_or(text), a.height.unwrap_or(*height), a.width.unwrap_or(*width))?;
     let w = world(doc, a.id).expect("exists");
-    let local = a.leader.map(|l| to_local(&w, l));
+    // Where the leader ends now, in world plan mm: kept when the note moves or turns.
+    let old_end = match &o.kind {
+        ObjectKind::Note { leader: Some(l), .. } => Some(w.transform_point3(DVec3::new(l[0], l[1], 0.0))),
+        _ => None,
+    };
+    let mut placement = o.placement;
+    if let Some(at) = a.at {
+        placement.position[0] = at[0];
+        placement.position[1] = at[1];
+    }
+    if let Some(r) = a.rotation {
+        placement.rotation[2] = r;
+    }
+    let moved = a.at.is_some() || a.rotation.is_some();
+    let w = if moved { crate::geom::placement_to_affine(&placement) } else { w };
+    let local = a.leader.map(|l| to_local(&w, l)).or_else(|| {
+        if moved { old_end.map(|e| to_local(&w, [e.x, e.y])) } else { None }
+    });
     let o = ctx.doc_mut().objects.get_mut(&a.id).expect("checked");
+    o.placement = placement;
     if let ObjectKind::Note { text, height, width, frame, leader } = &mut o.kind {
         if let Some(v) = a.text {
             *text = v;

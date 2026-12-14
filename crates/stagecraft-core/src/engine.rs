@@ -218,6 +218,8 @@ impl Engine {
 
     fn batch(&mut self, args: Value) -> CmdResult {
         let raw = args.clone();
+        static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+        crate::command::check_fields("batch", SCHEMA.get_or_init(crate::command::schema_of::<BatchArgs>), &args)?;
         let b: BatchArgs = serde_json::from_value(args).map_err(|e| CmdError::invalid_args(format!("batch: {e}")))?;
         let before = self.state.doc.clone();
         let mut changed = false;

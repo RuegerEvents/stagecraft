@@ -125,7 +125,7 @@ fn wall(ctx: &mut Ctx, a: WallArgs) -> CmdResult {
     positive("height", a.height)?;
     positive("thickness", a.thickness)?;
     let p = Placement { position: [0.0, 0.0, a.z], ..Default::default() };
-    insert(ctx, a.common, "Wall", p, ObjectKind::Wall { path: a.path, height: a.height, thickness: a.thickness })
+    insert(ctx, a.common, "Wall", p, ObjectKind::Wall { path: a.path, height: a.height, thickness: a.thickness, openings: Vec::new() })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -228,7 +228,7 @@ fn wall_update(ctx: &mut Ctx, a: WallUpdateArgs) -> CmdResult {
         return Err(CmdError::invalid("this wall follows the sketch; change the sketch, or sketch.unlink it first"));
     }
     let o = kind_mut(ctx, a.id, "wall")?;
-    let ObjectKind::Wall { path, height, thickness } = &mut o.kind else { unreachable!() };
+    let ObjectKind::Wall { path, height, thickness, .. } = &mut o.kind else { unreachable!() };
     if let Some(v) = a.path {
         *path = v;
     }
@@ -238,7 +238,12 @@ fn wall_update(ctx: &mut Ctx, a: WallUpdateArgs) -> CmdResult {
     if let Some(v) = a.thickness {
         *thickness = v;
     }
-    Ok(json!(o.kind))
+    let mut out = json!(o.kind);
+    let bad = super::opening::not_fitting(&o.kind);
+    if bad.as_array().is_some_and(|b| !b.is_empty()) {
+        out["openings_not_fitting"] = bad;
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize, JsonSchema)]

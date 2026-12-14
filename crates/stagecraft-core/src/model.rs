@@ -323,14 +323,83 @@ pub enum SupportStyle {
     GroundSupport,
 }
 
+/// A hole in a wall: a door, a passage or a window. It lies on one straight stretch
+/// of the wall's centre line, clear of the corners' mitres.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Opening {
+    /// Centre of the opening along the wall's centre line, mm from the path's first
+    /// point (corners included in the distance).
+    pub at: f64,
+    /// Clear width, mm.
+    pub width: f64,
+    /// Clear height above the sill, mm.
+    pub height: f64,
+    /// Bottom of the opening above the wall's base, mm (0 for doors and passages).
+    #[serde(default)]
+    pub sill: f64,
+    /// The door leaves in it; `None` for a passage or a window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<Door>,
+}
+
+impl Opening {
+    /// Distance along the centre line where the opening starts and ends.
+    pub fn span(&self) -> (f64, f64) {
+        (self.at - self.width / 2.0, self.at + self.width / 2.0)
+    }
+}
+
+/// Door leaves in an opening.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Door {
+    /// 1 (single door) or 2 (double door, two equal leaves hinged at both jambs).
+    #[serde(default = "one_leaf")]
+    pub leaves: u8,
+    /// Single door: the jamb its hinges are on, towards the wall path's `start` or
+    /// `end`. Ignored for double doors.
+    #[serde(default)]
+    pub hinge: DoorHinge,
+    /// The side of the wall the door opens to, seen walking along the path from its
+    /// first point: `left` or `right`.
+    #[serde(default)]
+    pub swing: DoorSwing,
+}
+
+fn one_leaf() -> u8 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DoorHinge {
+    #[default]
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DoorSwing {
+    #[default]
+    Left,
+    Right,
+}
+
 /// What an object is. Geometry is local to the object's placement.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ObjectKind {
     /// A floor area: closed outline in plan, top surface at the placement's z.
     Floor { outline: Vec<P2>, thickness: f64 },
-    /// A wall along a polyline, standing on the placement's z.
-    Wall { path: Vec<P2>, height: f64, thickness: f64 },
+    /// A wall along a polyline, standing on the placement's z. `openings` are doors,
+    /// passages and windows cut into it.
+    Wall {
+        path: Vec<P2>,
+        height: f64,
+        thickness: f64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        openings: Vec<Opening>,
+    },
     /// A straight truss piece along local +x, starting at the placement.
     Truss { length: f64, profile: String },
     /// A lighting fixture. Origin: the hanging point; GDTF geometry hangs below it
@@ -350,6 +419,14 @@ pub enum ObjectKind {
         /// kg, for load sums. Filled from the GDTF; can be overridden.
         #[serde(default)]
         weight_kg: Option<f64>,
+        /// Connected load, W, set by hand for this fixture; `None` = the type's
+        /// ([`crate::power`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        power_w: Option<f64>,
+        /// Runs on a battery (no mains connection), set by hand for this fixture;
+        /// `None` = as the type says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        battery: Option<bool>,
     },
     /// A proscenium (portal). Origin: centre of the opening on the floor at its
     /// downstage face; the frame reaches upstage (+y) by `depth`.

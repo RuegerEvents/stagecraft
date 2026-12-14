@@ -36,6 +36,10 @@ Errors use JSON-RPC codes; a failed command is `-32000` with `data.code` set to 
 command's code (`invalid_args`, `not_found`, `invalid`, `io`, `unknown_command`).
 A wrong token is `-32001`.
 
+Arguments a command's schema does not name are refused with `invalid_args`, naming the
+field (and its path inside nested objects such as batch steps) and listing the allowed
+ones. Serde aliases a schema lists under `x-aliases` count as known.
+
 ## GUI mode
 
 `stagecraft` without a subcommand opens the GUI, which runs the same server with
@@ -91,6 +95,13 @@ Use the `batch` command for several edits as one undo step.
 The protocol (lifecycle, framing, argument checks against the tool schemas) is
 `craft-mcp-server`'s. `stagecraft_execute` of `ui.screenshot` (GUI) answers with an MCP
 image (PNG, up to 16 MB) followed by the JSON result as text.
+
+GDTF Share works in every mode (`gdtf.share_search {query}` gives revision ids,
+`gdtf.share_add {rid, key?}` imports one): the app installs the network provider at
+start. The login comes from `STAGECRAFT_SHARE_USER` / `STAGECRAFT_SHARE_PASSWORD`, else
+the macOS keychain item "StageCraft GDTF Share"; never from command arguments. In GUI
+mode the call blocks the frame while it downloads (the Library panel itself keeps its
+worker threads).
 
 ## CLI
 

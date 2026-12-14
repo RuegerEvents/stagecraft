@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-60 -60 120 120">
+  <!-- Round body seen from above (battery spots, uplights): a disc with the lens ring, a tick at the front (top). -->
+  <circle cx="0" cy="0" r="34" fill="#000"/>
+  <circle cx="0" cy="0" r="20" class="thin"/>
+  <path d="M 0 -34 L 0 -46" class="thick"/>
+</svg>

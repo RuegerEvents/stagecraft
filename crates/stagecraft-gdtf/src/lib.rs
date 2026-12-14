@@ -20,6 +20,7 @@ pub mod dmx;
 pub mod mesh;
 pub mod models;
 mod parse;
+pub mod placeholder;
 pub mod silhouette;
 pub mod types;
 

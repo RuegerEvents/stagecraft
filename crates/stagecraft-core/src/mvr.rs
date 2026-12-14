@@ -457,6 +457,8 @@ impl<'m> Importer<'m> {
             address,
             extra_addresses: extra,
             weight_kg: weight,
+            power_w: None,
+            battery: None,
         };
         o
     }

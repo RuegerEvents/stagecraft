@@ -1,4 +1,7 @@
 {
+  "door": ["tür", "türe", "tor", "flügeltür", "doppeltür", "ausgang", "notausgang"],
+  "opening": ["öffnung", "durchgang", "durchbruch", "fenster", "window", "passage"],
+  "placeholder": ["platzhalter", "dummy", "generic fixture", "generisch", "ohne gdtf"],
   "batten": ["pipe", "fly bar", "flybar", "bar", "zug", "lattenzug", "prospektzug", "punktzug", "obermaschinerie", "rohr"],
   "truss": ["traverse", "traversen", "rigging truss", "dreipunkt", "vierpunkt", "alu"],
   "run": ["traversenzug", "truss line"],

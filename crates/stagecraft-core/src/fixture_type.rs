@@ -9,7 +9,7 @@ use crate::asset::Asset;
 use crate::command::CmdError;
 
 /// Built-in plan symbols (SVG files in `crates/stagecraft-core/assets/symbols/`).
-pub const SYMBOLS: [(&str, &str); 11] = [
+pub const SYMBOLS: [(&str, &str); 12] = [
     ("profile", include_str!("../assets/symbols/profile.svg")),
     ("fresnel", include_str!("../assets/symbols/fresnel.svg")),
     ("par", include_str!("../assets/symbols/par.svg")),
@@ -21,6 +21,7 @@ pub const SYMBOLS: [(&str, &str); 11] = [
     ("blinder", include_str!("../assets/symbols/blinder.svg")),
     ("strobe", include_str!("../assets/symbols/strobe.svg")),
     ("followspot", include_str!("../assets/symbols/followspot.svg")),
+    ("round", include_str!("../assets/symbols/round.svg")),
 ];
 
 /// The SVG source of a built-in symbol.
@@ -89,6 +90,14 @@ pub struct FixtureType {
     /// Problems found while reading the GDTF, for the user.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// A placeholder StageCraft generated (`gdtf.create`) until the real GDTF is
+    /// imported; importing a GDTF under the same key replaces it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placeholder: bool,
+    /// Runs on a battery: no mains connection, so it counts for no connected load
+    /// (`gdtf.update {battery}`). Kept when the type is replaced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub battery: bool,
 }
 
 impl FixtureType {
@@ -168,6 +177,8 @@ pub fn read_gdtf(file_name: &str, bytes: Vec<u8>, key: Option<&str>) -> Result<(
         symbol: None,
         suggested_symbol,
         warnings,
+        placeholder: false,
+        battery: false,
     };
     Ok((t, asset))
 }

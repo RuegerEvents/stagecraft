@@ -23,6 +23,17 @@ use serde_json::Value;
 pub const BASE_URL: &str = "https://gdtf-share.com/apis/public";
 /// Keychain service holding the GDTF Share login (account = user name).
 pub const KEYCHAIN_SERVICE: &str = "StageCraft GDTF Share";
+/// Environment variables with a GDTF Share login; they win over the keychain.
+pub const ENV_USER: &str = "STAGECRAFT_SHARE_USER";
+pub const ENV_PASSWORD: &str = "STAGECRAFT_SHARE_PASSWORD";
+
+/// (user, password) from [`ENV_USER`] and [`ENV_PASSWORD`]; `None` unless both are set
+/// and not empty.
+pub fn env_credentials() -> Option<(String, String)> {
+    let user = std::env::var(ENV_USER).ok().filter(|v| !v.trim().is_empty())?;
+    let password = std::env::var(ENV_PASSWORD).ok().filter(|v| !v.is_empty())?;
+    Some((user.trim().to_string(), password))
+}
 
 /// One revision on GDTF Share.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -136,6 +147,22 @@ impl ShareClient {
         } else {
             let msg = v.get("error").and_then(Value::as_str).unwrap_or("refused").to_string();
             Err(ShareError::Auth(msg))
+        }
+    }
+
+    /// Logs in with [`env_credentials`] when set, else (macOS with the `keychain`
+    /// feature) the keychain entry [`KEYCHAIN_SERVICE`].
+    pub fn login_auto(&mut self) -> Result<(), ShareError> {
+        if let Some((user, password)) = env_credentials() {
+            return self.login(&user, &password);
+        }
+        #[cfg(all(feature = "keychain", target_os = "macos"))]
+        {
+            self.login_from_keychain()
+        }
+        #[cfg(not(all(feature = "keychain", target_os = "macos")))]
+        {
+            Err(ShareError::NoCredentials(format!("set {ENV_USER} and {ENV_PASSWORD}")))
         }
     }
 

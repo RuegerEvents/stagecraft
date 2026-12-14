@@ -1011,7 +1011,7 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
             let mut path = pts.clone();
             path.push(c);
             ghosts(ghost(
-                ObjectKind::Wall { path, height: o.wall_height, thickness: o.wall_thickness },
+                ObjectKind::Wall { path, height: o.wall_height, thickness: o.wall_thickness, openings: Vec::new() },
                 Placement::default(),
                 style,
             ));
@@ -1098,6 +1098,8 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
                 address: None,
                 extra_addresses: Vec::new(),
                 weight_kg: None,
+                power_w: None,
+                battery: None,
             };
             ghosts(ghost_in(s.engine.doc(), kind, placement, style));
         }

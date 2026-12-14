@@ -127,6 +127,36 @@ fn a_sheet_has_frame_title_block_viewports_labels_and_legend() {
 }
 
 #[test]
+fn the_fixture_list_shows_power_with_sums_per_circuit_and_the_legend_the_total() {
+    let (mut e, s) = rig();
+    let fixtures: Vec<Id> = e
+        .doc()
+        .objects
+        .values()
+        .filter(|o| matches!(o.kind, stagecraft_core::ObjectKind::Fixture { .. }))
+        .map(|o| o.id)
+        .collect();
+    for (i, f) in fixtures.iter().enumerate() {
+        let args = match i {
+            0 => json!({ "id": f, "battery": true }),
+            1 => json!({ "id": f }),
+            _ => json!({ "id": f, "power_w": 600 }),
+        };
+        run(&mut e, "fixture.update", args);
+    }
+    let rasters = Default::default();
+    let page = compose(e.doc(), s, &Inputs { source: &stagecraft_sheet::FallbackSource, rasters: &rasters }).unwrap();
+    let mut t = Vec::new();
+    texts(&page.prims, &mut t);
+    for want in ["Power", "600 W", "Battery", "Connected load: 3,000 W  (1 on battery, 1 without a value)"] {
+        assert!(t.iter().any(|x| x == want), "missing `{want}` in {t:?}");
+    }
+    // Circuits are set in the rig, so each gets its line.
+    assert!(t.iter().any(|x| x.starts_with("Circuit ") && x.ends_with(": 600 W")), "{t:?}");
+    assert!(t.iter().any(|x| x == "7 fixtures · 3,000 W"), "{t:?}");
+}
+
+#[test]
 fn the_legend_counts_the_seats_in_its_plans() {
     let (mut e, s) = rig();
     run(&mut e, "seating.block", json!({ "counts": [8, 9], "position": [0, -6000, 0] }));
@@ -318,11 +348,11 @@ fn gdtf_types_in_labels_legend_and_list() {
     let mut t = Vec::new();
     texts(&page.prims, &mut t);
     for want in [
-        "StageCraft Demo Spot 300  (16 ch)",
-        "StageCraft Demo Pixel Bar 8  (2+24 ch)",
+        "StageCraft Demo Spot 300  (16 ch, 480 W)",
+        "StageCraft Demo Pixel Bar 8  (2+24 ch, 120 W)",
         "Generic fixture",
-        "× 4",
-        "× 2",
+        "× 4  = 1,920 W",
+        "× 2  = 240 W",
         "2+24",
         "2.065 / 2.067",
     ] {
@@ -409,7 +439,7 @@ fn plan_viewports_draw_sketch_and_reference_dimensions() {
     run(&mut e, "doc.set_meta", json!({ "dimension_format": "m_sup_mm", "decimal_separator": "auto" }));
     if let Ok(dir) = std::env::var("STAGECRAFT_SHEETS") {
         std::fs::create_dir_all(&dir).unwrap();
-        run(&mut e, "sheet.export_pdf", json!({ "path": format!("{dir}/room-dimensions.pdf"), "sheet": sh }));
+        run(&mut e, "sheet.export_pdf", json!({ "path": format!("{dir}/room-dimensions.pdf"), "sheets": [sh] }));
         run(&mut e, "sheet.export_svg", json!({ "path": format!("{dir}/room-dimensions.svg"), "sheet": sh }));
     }
     run(
@@ -470,7 +500,7 @@ fn underlays_and_notes_on_plan_viewports() {
     assert!((imgs[0].0 - 30.0).abs() < 1e-6 && (imgs[0].1 - 0.4).abs() < 1e-9, "{imgs:?}");
     let dir = std::env::var("STAGECRAFT_SHEETS").unwrap_or_else(|_| tempdir());
     std::fs::create_dir_all(&dir).unwrap();
-    run(&mut e, "sheet.export_pdf", json!({ "path": format!("{dir}/underlay.pdf"), "sheet": sh }));
+    run(&mut e, "sheet.export_pdf", json!({ "path": format!("{dir}/underlay.pdf"), "sheets": [sh] }));
     run(&mut e, "sheet.export_svg", json!({ "path": format!("{dir}/underlay.svg"), "sheet": sh }));
     let svg_out = std::fs::read_to_string(format!("{dir}/underlay.svg")).unwrap();
     assert!(svg_out.contains("rotate(-30.0000") && svg_out.contains("opacity=\"0.400\""));
