@@ -10,6 +10,7 @@
 
 pub mod app;
 pub mod app_settings;
+mod beamcraft;
 pub mod canvas;
 pub mod chrome;
 pub mod command_meta;
@@ -17,6 +18,7 @@ pub mod commands;
 pub mod demo;
 pub mod dialogs;
 pub mod dock;
+mod fixturecraft;
 pub mod framework;
 pub mod fuzzy;
 pub mod hud;

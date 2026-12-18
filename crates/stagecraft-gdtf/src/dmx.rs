@@ -111,7 +111,7 @@ pub fn resolve_mode(ft: &FixtureType, mode: &DmxMode) -> ResolvedMode {
             let pc = PatchedChannel {
                 channel: i,
                 dmx_break,
-                offsets: ch.offsets.iter().map(|o| base + o - 1).collect(),
+                offsets: ch.offsets.iter().map(|o| base.saturating_sub(1).saturating_add(*o)).collect(),
                 geometry,
                 source_geometry: ch.geometry.clone(),
                 attribute: attribute.clone(),

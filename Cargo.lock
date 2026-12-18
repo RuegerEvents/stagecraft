@@ -560,6 +560,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "beamcraft"
+version = "0.2.0"
+dependencies = [
+ "craft-atomic",
+ "craft-dialogs",
+ "craft-mcp-server",
+ "dirs",
+ "eframe",
+ "egui",
+ "egui-wgpu",
+ "egui_kittest",
+ "fixture-runtime",
+ "fixturecraft",
+ "glam",
+ "if-addrs",
+ "image",
+ "lighting-renderer",
+ "pollster 1.0.2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "stagecraft-gdtf",
+ "stagecraft-mvr",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2470,6 +2499,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
+name = "fixture-runtime"
+version = "0.2.0"
+dependencies = [
+ "glam",
+ "image",
+ "stagecraft-gdtf",
+]
+
+[[package]]
+name = "fixturecraft"
+version = "0.2.0"
+dependencies = [
+ "craft-atomic",
+ "craft-dialogs",
+ "craft-mcp-server",
+ "craft-ui",
+ "eframe",
+ "egui",
+ "egui-wgpu",
+ "egui_kittest",
+ "fixture-runtime",
+ "glam",
+ "image",
+ "lighting-renderer",
+ "pollster 1.0.2",
+ "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "stagecraft-gdtf",
+ "stagecraft-mvr",
+ "tempfile",
+ "uuid",
+ "zip",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3592,6 +3657,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4050,6 +4125,17 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+]
+
+[[package]]
+name = "lighting-renderer"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "fixture-runtime",
+ "glam",
+ "stagecraft-gdtf",
+ "wgpu",
 ]
 
 [[package]]
@@ -6444,6 +6530,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "socket2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "spirv"
 version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6562,6 +6658,8 @@ version = "0.2.0"
 dependencies = [
  "craft-xml",
  "craft-zip",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "uuid",
  "zip",
@@ -6631,6 +6729,7 @@ dependencies = [
  "stagecraft-core",
  "stagecraft-gdtf",
  "stagecraft-geom",
+ "stagecraft-mvr",
  "stagecraft-sheet",
  "tempfile",
  "uuid",

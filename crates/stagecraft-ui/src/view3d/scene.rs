@@ -43,6 +43,7 @@ pub struct Buffers {
 
 struct Entry {
     kind: ObjectKind,
+    profile: Option<String>,
     lod: Lod,
     world: DAffine3,
     mesh: Mesh,
@@ -100,7 +101,11 @@ impl Scene {
     pub fn sync(&mut self, doc: &Document, visible: &[Id], selection: &[Id], cam: &Camera3d) {
         let lods = self.lods(doc, visible, cam);
         let same = self.synced.as_ref().is_some_and(|(d, v, l)| {
-            d.objects.ptr_eq(&doc.objects) && d.layers.ptr_eq(&doc.layers) && v == visible && *l == lods
+            d.objects.ptr_eq(&doc.objects)
+                && d.layers.ptr_eq(&doc.layers)
+                && d.fixture_types.ptr_eq(&doc.fixture_types)
+                && v == visible
+                && *l == lods
         });
         let mut changed = false;
         if !same {
@@ -141,7 +146,9 @@ impl Scene {
         for (id, lod) in visible.iter().zip(lods) {
             let obj = &doc.objects[id];
             let world = stagecraft_core::geom::world(doc, *id).unwrap_or(DAffine3::IDENTITY);
+            let profile = stagecraft_core::patch::fixture_type(doc, obj).map(|ft| &ft.asset);
             if let Some(e) = self.entries.get(id)
+                && e.profile.as_ref() == profile
                 && e.kind == obj.kind
                 && e.lod == *lod
                 && e.world == world
@@ -152,7 +159,10 @@ impl Scene {
             self.mesh_builds += 1;
             let bounds =
                 mesh.bounds().map(|(lo, hi)| (Vec3::from_array(lo).as_dvec3(), Vec3::from_array(hi).as_dvec3()));
-            self.entries.insert(*id, Entry { kind: obj.kind.clone(), lod: *lod, world, mesh, bounds });
+            self.entries.insert(
+                *id,
+                Entry { kind: obj.kind.clone(), profile: profile.cloned(), lod: *lod, world, mesh, bounds },
+            );
             changed = true;
         }
         // Forget objects that are gone from the document; hidden ones stay cached.

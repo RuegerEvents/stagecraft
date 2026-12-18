@@ -87,7 +87,69 @@ pub fn ui_registry() -> &'static UiRegistry {
 /// Kind reported for `ui.*` commands in `commands`/`describe`.
 pub const UI_KIND: &str = "ui";
 
+#[derive(Deserialize, JsonSchema)]
+struct OpenFixture {
+    /// UUID of a fixture in the open project. Defaults to the single selection.
+    id: Option<stagecraft_core::Id>,
+    /// Alternative to id. Open an embedded type from the library by its key.
+    key: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+struct FixtureTool {
+    /// Linked editor command, e.g. fixture_tree, fixture_edit, project_compare or project_apply.
+    name: String,
+    /// Command arguments. Use original (boolean) for project_compare and revision (integer) for project_apply.
+    #[serde(default)]
+    arguments: Value,
+}
 fn register(r: &mut UiRegistry) {
+    r.add(
+        "ui.fixturecraft_open",
+        "Edit the embedded GDTF for the selected fixture or a library key in FixtureCraft.",
+        |c, a: OpenFixture| crate::fixturecraft::open(c, a.id, a.key),
+    );
+    r.add(
+        "ui.fixturecraft_tool",
+        "Send an editor command to the linked window. Read its reply with ui.fixturecraft_status.",
+        |c, a: FixtureTool| crate::fixturecraft::tool(c, a.name, a.arguments),
+    );
+    r.add(
+        "ui.fixturecraft_status",
+        "Get draft revision, affected fixture count, validation and last editor reply.",
+        |c, _: NoArgs| {
+            crate::fixturecraft::poll(c.engine, c.ui);
+            Ok(crate::fixturecraft::status(c.ui))
+        },
+    );
+    r.add(
+        "ui.fixturecraft_stop",
+        "Disconnect the editor, restoring the project version in BeamCraft.",
+        |c, _: NoArgs| {
+            crate::fixturecraft::stop(c.ui);
+            Ok(json!({"linked":false}))
+        },
+    );
+    r.add(
+        "ui.beamcraft_open",
+        "Launch BeamCraft with the current scene and follow edits. Reuse the linked window.",
+        |c, _: NoArgs| crate::beamcraft::send(c, true),
+    );
+    r.add("ui.beamcraft_sync", "Resend the current scene to the linked BeamCraft window.", |c, _: NoArgs| {
+        crate::beamcraft::send(c, false)
+    });
+    r.add("ui.beamcraft_stop", "Disconnect BeamCraft, leaving the last rig open.", |c, _: NoArgs| {
+        c.ui.beamcraft = None;
+        c.ui.info(crate::i18n::t("beamcraft.stopped"));
+        Ok(json!({"linked":false}))
+    });
+    r.add(
+        "ui.beamcraft_status",
+        "Get the last acknowledged BeamCraft scene and pending update status.",
+        |c, _: NoArgs| {
+            crate::beamcraft::poll(c.ui);
+            Ok(crate::beamcraft::status(c.ui))
+        },
+    );
     r.add("ui.state", "Tool, view, camera, theme, panels, hidden tags, selection and status", state);
     r.add(
         "ui.set_tool",
@@ -208,6 +270,8 @@ fn state(c: &mut UiCtx, _: NoArgs) -> CmdResult {
     let ui = &*c.ui;
     let cam = &ui.camera;
     Ok(json!({
+        "beamcraft": crate::beamcraft::status(ui),
+        "fixturecraft":crate::fixturecraft::status(ui),
         "tool": ui.tool,
         "view": ui.view,
         "camera": { "center": cam.center, "scale": cam.scale,

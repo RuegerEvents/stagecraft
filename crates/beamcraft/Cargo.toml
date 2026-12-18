@@ -1,0 +1,33 @@
+[package]
+name = "beamcraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+zip.workspace = true
+craft-atomic.workspace = true
+pollster = "1"
+image.workspace = true
+fixture-runtime.workspace = true
+lighting-renderer.workspace = true
+stagecraft-gdtf.workspace = true
+egui.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+craft-dialogs.workspace = true
+fixturecraft = { path = "../fixturecraft" }
+stagecraft-mvr.workspace = true
+craft-mcp-server.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+dirs.workspace = true
+sha2.workspace = true
+if-addrs = "0.15"
+socket2 = { version = "0.6.4", features = ["all"] }
+glam.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+egui_kittest.workspace = true

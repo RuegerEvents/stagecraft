@@ -212,6 +212,11 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
     let planes = v.section.planes();
     v.scene.update_caps(&planes);
 
+    let context_hit = if resp.secondary_clicked() {
+        resp.interact_pointer_pos().and_then(|pos| v.scene.pick(&v.camera.ray(pos), &planes))
+    } else {
+        None
+    };
     if resp.clicked_by(PointerButton::Primary)
         && let Some(pos) = resp.interact_pointer_pos()
     {
@@ -220,6 +225,7 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         click_select(s, hit, shift);
     }
 
+    crate::fixturecraft::context(s, &resp, context_hit);
     let dark = ui.visuals().dark_mode;
     let pal = palette(dark);
     let ppp = ui.ctx().pixels_per_point();

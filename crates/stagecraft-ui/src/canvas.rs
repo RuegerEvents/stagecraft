@@ -162,6 +162,7 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         draw_labels(&painter, &s.ui.camera, &pal, doc, &ids, t);
     }
 
+    crate::fixturecraft::context(s, &resp, hover);
     crate::tools::interact(ui, &resp, s, &ids, &style);
     crate::tools::draw_overlay(ui, &painter, s, &pal, &style);
     crate::sketch_ui::editor(ui, s);

@@ -28,6 +28,7 @@ pub struct FixtureType {
     pub thumbnail_offset: (i32, i32),
     pub can_have_children: bool,
     pub physical: Physical,
+    pub wheels: Vec<Wheel>,
     pub models: Vec<Model>,
     /// Top-level geometries. The one a DMX mode names is the fixture; the others are
     /// templates instantiated by `GeometryReference`.
@@ -397,6 +398,39 @@ pub struct ChannelFunction {
     pub physical_from: Option<f32>,
     pub physical_to: Option<f32>,
     pub wheel: Option<String>,
+    pub sets: Vec<ChannelSet>,
+    pub mode_master: Option<String>,
+    pub mode_from: Option<String>,
+    pub mode_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Wheel {
+    pub name: String,
+    pub slots: Vec<WheelSlot>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WheelSlot {
+    pub name: String,
+    /// xyY color coordinates.
+    pub color: Option<[f32; 3]>,
+    pub media_file_name: Option<String>,
+    pub facets: Vec<PrismFacet>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PrismFacet {
+    /// Authored 2D homogeneous matrix, rows in XML order.
+    pub rotation: glam::Mat3,
+    pub color: Option<[f32; 3]>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChannelSet {
+    pub name: String,
+    pub dmx_from: String,
+    pub wheel_slot_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]

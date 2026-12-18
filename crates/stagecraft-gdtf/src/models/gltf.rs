@@ -14,16 +14,37 @@ pub fn y_up_to_z_up() -> Mat4 {
 /// Loads a `.glb` (or a self-contained `.gltf` with only the GLB blob as buffer).
 /// The returned mesh is in GDTF axes, in the file's units.
 pub fn load(bytes: &[u8]) -> Result<RawMesh, String> {
+    load_inner(bytes, false).map(|(mesh, _)| mesh)
+}
+
+/// Per-primitive surface attributes, aligned with the raw vertex stream.
+/// Only scenery import requests these. Fixture mesh decoding stays geometry-only.
+#[derive(Debug)]
+pub struct Surface {
+    pub vertices: std::ops::Range<usize>,
+    pub color: [f32; 4],
+    pub name: String,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub image: Option<String>,
+    pub uv: Vec<[f32; 2]>,
+}
+
+pub fn load_scene(bytes: &[u8]) -> Result<(RawMesh, Vec<Surface>), String> {
+    load_inner(bytes, true)
+}
+
+fn load_inner(bytes: &[u8], painted: bool) -> Result<(RawMesh, Vec<Surface>), String> {
     let g = match gltf::Gltf::from_slice(bytes) {
         Ok(g) => g,
         Err(e) => {
             // Invalid files are read anyway, guarded against panics in the reader.
             let g = gltf::Gltf::from_slice_without_validation(bytes).map_err(|_| e.to_string())?;
-            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&g)))
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&g, painted)))
                 .map_err(|_| format!("invalid glTF ({e})"))?;
         }
     };
-    read(&g)
+    read(&g, painted)
 }
 
 /// Buffer contents by index: the GLB blob or a base64 `data:` URI. External files are
@@ -71,7 +92,8 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn read(g: &gltf::Gltf) -> Result<RawMesh, String> {
+fn read(g: &gltf::Gltf, painted: bool) -> Result<(RawMesh, Vec<Surface>), String> {
+    let mut surfaces = painted.then(Vec::new);
     let data = buffers(g);
     let blob = &data;
     let mut out = RawMesh::default();
@@ -81,13 +103,13 @@ fn read(g: &gltf::Gltf) -> Result<RawMesh, String> {
     match scene {
         Some(s) => {
             for n in s.nodes() {
-                visit(&n, root, blob, &mut out, &mut warnings, 0);
+                visit(&n, root, blob, &mut out, &mut warnings, &mut surfaces, 0);
             }
         }
         None => {
             // No scene: take every mesh untransformed.
             for m in g.meshes() {
-                add_mesh(&m, root, blob, &mut out, &mut warnings);
+                add_mesh(&m, root, blob, &mut out, &mut warnings, &mut surfaces);
             }
         }
     }
@@ -98,7 +120,7 @@ fn read(g: &gltf::Gltf) -> Result<RawMesh, String> {
             "no triangles".into()
         });
     }
-    Ok(out)
+    Ok((out, surfaces.unwrap_or_default()))
 }
 
 fn visit(
@@ -107,6 +129,7 @@ fn visit(
     blob: &[Option<Vec<u8>>],
     out: &mut RawMesh,
     warnings: &mut usize,
+    surfaces: &mut Option<Vec<Surface>>,
     depth: usize,
 ) {
     if depth > 64 {
@@ -115,14 +138,21 @@ fn visit(
     let local = Mat4::from_cols_array_2d(&n.transform().matrix());
     let world = parent * local;
     if let Some(m) = n.mesh() {
-        add_mesh(&m, world, blob, out, warnings);
+        add_mesh(&m, world, blob, out, warnings, surfaces);
     }
     for c in n.children() {
-        visit(&c, world, blob, out, warnings, depth + 1);
+        visit(&c, world, blob, out, warnings, surfaces, depth + 1);
     }
 }
 
-fn add_mesh(m: &gltf::Mesh, world: Mat4, blob: &[Option<Vec<u8>>], out: &mut RawMesh, warnings: &mut usize) {
+fn add_mesh(
+    m: &gltf::Mesh,
+    world: Mat4,
+    blob: &[Option<Vec<u8>>],
+    out: &mut RawMesh,
+    warnings: &mut usize,
+    surfaces: &mut Option<Vec<Surface>>,
+) {
     let normal_m = glam::Mat3::from_mat4(world).inverse().transpose();
     let name = m.name().unwrap_or("mesh").to_string();
     for p in m.primitives() {
@@ -172,6 +202,28 @@ fn add_mesh(m: &gltf::Mesh, world: Mat4, blob: &[Option<Vec<u8>>], out: &mut Raw
         let count = out.indices.len() as u32 - start;
         if count > 0 {
             out.groups.push((name.clone(), start, count));
+            if let Some(surfaces) = surfaces {
+                let material = p.material();
+                let pbr = material.pbr_metallic_roughness();
+                let tex = pbr.base_color_texture();
+                let image = tex.as_ref().and_then(|t| match t.texture().source().source() {
+                    gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:") => Some(uri.to_owned()),
+                    _ => None,
+                });
+                let uv = tex
+                    .and_then(|t| reader.read_tex_coords(t.tex_coord()))
+                    .map(|t| t.into_f32().collect())
+                    .unwrap_or_default();
+                surfaces.push(Surface {
+                    vertices: base as usize..out.positions.len(),
+                    color: pbr.base_color_factor(),
+                    roughness: pbr.roughness_factor(),
+                    metallic: pbr.metallic_factor(),
+                    name: material.name().unwrap_or("").to_owned(),
+                    image,
+                    uv,
+                });
+            }
         }
     }
 }

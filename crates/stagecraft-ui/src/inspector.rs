@@ -362,6 +362,13 @@ fn kind_fields(ui: &mut Ui, s: &mut Studio, ty: &str, objs: &[&Object], sel: &[I
             types.extend(doc.fixture_types.values().map(|ft| (ft.key.clone(), ft.display_name())));
             choice(ui, s, sel, "inspector.fixture_type", "fixture_type", ty.clone(), &types, "fixture.update", "gdtf");
             if let Some(ft) = ty.as_deref().and_then(|k| doc.fixture_types.get(k)) {
+                if sel.len() == 1 {
+                    ui.label("");
+                    if button(ui, t("cmd.ui.fixturecraft_open"), "Inspector Edit in FixtureCraft").clicked() {
+                        let _ = s.run("ui.fixturecraft_open", json!({"id":sel[0]}));
+                    }
+                    ui.end_row();
+                }
                 let modes: Vec<(String, String)> = ft
                     .modes
                     .iter()

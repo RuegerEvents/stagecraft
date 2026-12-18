@@ -1,0 +1,486 @@
+//! Compile a GDTF mode once, then evaluate fixture-relative DMX without a window or sockets.
+//! Breaks and slots in the file are one-based. Angles are degrees and positions are mm.
+
+mod optics;
+use glam::{Mat4, Vec3};
+pub use optics::{Facet, MASK_SIZE, Mask, Rotation, WheelSpin};
+use stagecraft_gdtf::{FixtureMesh, Gdtf, GeometryKind, Lod, PatchedChannel};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Gate {
+    channel: usize,
+    low: u32,
+    high: u32,
+}
+
+impl Gate {
+    fn disjoint(self, other: Self) -> bool {
+        self.channel == other.channel && (self.high < other.low || other.high < self.low)
+    }
+}
+
+#[derive(Debug)]
+struct Range {
+    gate: Option<Gate>,
+    first: u32,
+    last: u32,
+    from: f32,
+    to: f32,
+    attribute: String,
+    slots: Vec<optics::Slot>,
+}
+
+#[derive(Debug)]
+pub struct Channel {
+    pub patch: PatchedChannel,
+    pub max: u32,
+    pub default: u32,
+    ranges: Vec<Range>,
+    parts: Vec<usize>,
+}
+
+fn max_value(bytes: usize) -> u32 {
+    u32::MAX >> (8 * (4 - bytes))
+}
+
+/// GDTF DMXValue. Mirror bytes by default, zero-fill low bytes with the 's' suffix.
+pub fn dmx(text: &str, width: usize) -> Option<u32> {
+    if !(1..=4).contains(&width) {
+        return None;
+    }
+    let (value, size) = text.trim().split_once('/').unwrap_or((text.trim(), "1"));
+    let shift = size.ends_with(['s', 'S']);
+    let size = size.trim_end_matches(['s', 'S']).parse::<usize>().ok()?;
+    let value = value.parse::<u32>().ok()?;
+    if !(1..=4).contains(&size) || value > max_value(size) {
+        return None;
+    }
+    let bytes = value.to_be_bytes();
+    let mut result = 0;
+    for i in 0..width {
+        let b = if shift && i >= size { 0 } else { bytes[4 - size + i % size] };
+        result = (result << 8) | u32::from(b);
+    }
+    Some(result)
+}
+
+impl Channel {
+    /// Mesh parts driven by this channel, after geometry reference expansion.
+    pub fn drives(&self, part: usize) -> bool {
+        self.parts.contains(&part)
+    }
+
+    fn slot(&self, index: usize) -> (usize, usize) {
+        ((self.patch.dmx_break - 1) as usize, (self.patch.offsets[index] - 1) as usize)
+    }
+
+    pub fn read(&self, breaks: &[&[u8]]) -> Result<u32, String> {
+        let mut raw = 0;
+        for i in 0..self.patch.offsets.len() {
+            let (b, s) = self.slot(i);
+            let byte = breaks
+                .get(b)
+                .and_then(|v| v.get(s))
+                .ok_or_else(|| format!("Missing break {}, slot {}", b + 1, s + 1))?;
+            raw = (raw << 8) | u32::from(*byte);
+        }
+        Ok(raw)
+    }
+
+    pub fn write(&self, breaks: &mut [Vec<u8>], raw: u32) -> Result<(), String> {
+        if raw > self.max {
+            return Err(format!("Expected 0 to {}", self.max));
+        }
+        let n = self.patch.offsets.len();
+        for i in 0..n {
+            let (b, s) = self.slot(i);
+            if breaks.get(b).and_then(|v| v.get(s)).is_none() {
+                return Err("Incomplete DMX frame".into());
+            }
+        }
+        for i in 0..n {
+            let (b, s) = self.slot(i);
+            breaks[b][s] = raw.to_be_bytes()[4 - n + i];
+        }
+        Ok(())
+    }
+
+    pub fn active_attribute(&self, raw: u32) -> &str {
+        self.physical(raw).map_or(&self.patch.attribute, |p| p.0)
+    }
+
+    pub fn slot_name(&self, raw: u32) -> Option<&str> {
+        self.physical(raw)?.2.map(|s| s.name.as_str()).filter(|name| !name.trim().is_empty())
+    }
+
+    fn physical(&self, raw: u32) -> Option<(&str, f32, Option<&optics::Slot>)> {
+        self.physical_in(raw, &[])
+    }
+
+    fn physical_in(&self, raw: u32, values: &[u32]) -> Option<(&str, f32, Option<&optics::Slot>)> {
+        let r = self.ranges.iter().find(|r| {
+            (r.first..=r.last).contains(&raw)
+                && (values.is_empty() || r.gate.is_none_or(|g| (g.low..=g.high).contains(&values[g.channel])))
+        })?;
+        let fraction = (raw - r.first) as f32 / (r.last - r.first).max(1) as f32;
+        let slot = r.slots.iter().rev().find(|s| s.start <= raw);
+        let stopped = (r.attribute.ends_with("PosRotate") || r.attribute.ends_with("WheelSpin"))
+            && slot.is_some_and(|s| s.name.eq_ignore_ascii_case("Stop"));
+        let v = if stopped { 0. } else { r.from + fraction * (r.to - r.from) };
+        Some((&r.attribute, v, slot))
+    }
+}
+
+pub struct Runtime {
+    pub mesh: FixtureMesh,
+    pub channels: Vec<Channel>,
+    pub warnings: Vec<String>,
+    sizes: Vec<usize>,
+    flux: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Beam {
+    pub part: usize,
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub intensity: f32,
+    pub angle_deg: f32,
+    pub field_deg: f32,
+    pub flux_lm: f32,
+    pub radius_mm: f32,
+    pub color: Vec3,
+    pub iris: f32,
+    pub strobe_hz: f32,
+    pub gobo: Option<Mask>,
+    pub gobo2: Option<Mask>,
+    pub prism: Option<std::sync::Arc<[Facet]>>,
+    /// Indexed angle and continuous speed for two gobos and the prism.
+    pub rotation: [Rotation; 3],
+    pub wheels: [Option<WheelSpin>; 2],
+    pub frost: f32,
+}
+
+impl Beam {
+    pub fn animated(&self) -> bool {
+        self.strobe_hz > 0.
+            || self.wheels.iter().flatten().any(|w| w.speed_dps != 0.)
+            || (self.gobo.is_some() && self.rotation[0].speed_dps != 0.)
+            || (self.gobo2.is_some() && self.rotation[1].speed_dps != 0.)
+            || (self.prism.is_some() && self.rotation[2].speed_dps != 0.)
+    }
+
+    /// Time in seconds, supplied by the preview or console clock.
+    pub fn level_at(&self, seconds: f64) -> f32 {
+        if self.iris == 0. || (seconds * self.strobe_hz as f64).rem_euclid(1.) >= 0.5 { 0. } else { self.intensity }
+    }
+}
+
+#[derive(Debug)]
+pub struct State {
+    pub channels: Vec<Option<f32>>,
+    pub transforms: Vec<Mat4>,
+    pub beams: Vec<Beam>,
+}
+
+/// The GDTF reader supplies a per-beam default of 10,000 lm. In a pixel
+/// fixture that can multiply a single missing measurement hundreds of times.
+/// Keep measured photometry, including zero, and share a *fixture* estimate
+/// over the remaining emitters of this mode, including instanced cells.
+fn preview_flux(gdtf: &Gdtf, mesh: &FixtureMesh, warnings: &mut Vec<String>) -> Vec<f32> {
+    let mut placeholders = 0;
+    let f = &gdtf.fixture;
+    let mut missing = Vec::new();
+    let mut flux = vec![0.; mesh.parts.len()];
+    let mut known = 0.;
+    let mut power = 0.;
+    let beams = mesh.beams();
+    for &i in &beams {
+        let part = &mesh.parts[i].instance;
+        let GeometryKind::Beam(b) = &part.kind else { continue };
+        if b.beam_type == "None" {
+            continue;
+        }
+        let def = f.find_geometry(&part.definition);
+        let explicit = |key: &str| def.is_some_and(|g| g.attributes.contains_key(key));
+        if explicit("PowerConsumption") {
+            power += b.power_consumption_w.max(0.);
+        }
+        // Some exporters stamp the default 10,000 lm on every low-power
+        // LED cell. Treat that combination like omitted photometry.
+        let placeholder = beams.len() > 1
+            && b.luminous_flux_lm == 10_000.
+            && explicit("PowerConsumption")
+            && b.power_consumption_w > 0.
+            && b.power_consumption_w < 15.;
+        if placeholder && explicit("LuminousFlux") {
+            placeholders += 1;
+        }
+        if explicit("LuminousFlux") && !placeholder {
+            flux[i] = b.luminous_flux_lm.max(0.);
+            known += flux[i];
+        } else {
+            missing.push(i);
+        }
+    }
+    if placeholders > 0 {
+        warnings.push(format!("Estimated output for {placeholders} low-power cells declaring 10,000 lm each."));
+    }
+    if !missing.is_empty() {
+        let rated: f32 = f.physical.power_consumption.iter().map(|p| p.value_w).sum();
+        let watts = if rated > 0. { rated } else { power };
+        // Preview heuristic, not a conversion of electrical to measured optical power.
+        let budget = if watts > 0. { (watts * 40.).min(20000.) } else { 6000. };
+        let share = if known < budget { (budget - known) / missing.len() as f32 } else { budget / beams.len() as f32 };
+        for i in missing {
+            flux[i] = share;
+        }
+    }
+    flux
+}
+
+impl Runtime {
+    pub fn new(gdtf: &Gdtf, mode: &str) -> Result<Self, String> {
+        let source = gdtf.fixture.mode(mode).ok_or_else(|| format!("Unknown mode {mode}"))?;
+        let resolved = stagecraft_gdtf::dmx::resolve_mode(&gdtf.fixture, source);
+        let mesh = gdtf.mesh(Some(mode), Lod::Default);
+        let mut warnings: Vec<_> =
+            gdtf.warnings.iter().chain(&resolved.warnings).chain(&mesh.warnings).map(ToString::to_string).collect();
+        let mut masks = std::collections::HashMap::new();
+        let mut sizes = Vec::new();
+        let mut channels = Vec::new();
+        let mut masters = std::collections::HashMap::new();
+        for (index, ch) in resolved.channels.iter().enumerate() {
+            masters.entry(ch.name()).and_modify(|entry| *entry = None).or_insert(Some((index, ch.offsets.len())));
+        }
+        for patch in resolved.channels {
+            let width = patch.offsets.len();
+            let b = patch.dmx_break as usize;
+            if !(1..=4).contains(&width)
+                || !(1..=512).contains(&b)
+                || patch.offsets.iter().any(|slot| !(1..=512).contains(slot))
+            {
+                return Err(format!("Invalid DMX address or resolution for {}", patch.name()));
+            }
+            sizes.resize(sizes.len().max(b), 0);
+            sizes[b - 1] = sizes[b - 1].max(*patch.offsets.iter().max().unwrap() as usize);
+            let source_channel = &source.channels[patch.channel];
+            let mut default = None;
+            let mut ranges = Vec::new();
+            for logical in &source_channel.logical_channels {
+                for f in &logical.functions {
+                    let is_initial = source_channel
+                        .initial_function
+                        .as_deref()
+                        .is_some_and(|path| path.rsplit('.').next() == Some(&f.name));
+                    if default.is_none() || is_initial {
+                        default = dmx(&f.default, width).or(default);
+                    }
+                    let first = if f.dmx_from.is_empty() { Some(0) } else { dmx(&f.dmx_from, width) };
+                    let Some(first) = first else {
+                        warnings.push(format!("{}: invalid DMX range", patch.name()));
+                        continue;
+                    };
+                    let attribute = if f.attribute.is_empty() { &logical.attribute } else { &f.attribute };
+                    // A direct channel master selects between functions that
+                    // cover the same raw range, e.g. Spikie pan travel.
+                    let gate = f.mode_master.as_ref().and_then(|name| {
+                        let (channel, w) = masters.get(name.trim()).copied().flatten()?;
+                        let low = dmx(f.mode_from.as_deref()?, w)?;
+                        let high = dmx(f.mode_to.as_deref()?, w)?;
+                        (low <= high).then_some(Gate { channel, low, high })
+                    });
+                    let (from, to) = match (f.physical_from, f.physical_to) {
+                        (Some(a), Some(b)) if a.is_finite() && b.is_finite() => (a, b),
+                        _ if matches!(attribute.as_str(), "Pan" | "Tilt" | "Shutter1") => {
+                            warnings.push(format!("{}: missing physical limits", patch.name()));
+                            (f32::NAN, f32::NAN)
+                        }
+                        _ => (f.physical_from.unwrap_or(0.), f.physical_to.unwrap_or(1.)),
+                    };
+                    // Preserve direction for devices that describe aperture and
+                    // intensity as percentages instead of fractions.
+                    let (from, to) = if matches!(attribute.as_str(), "Iris" | "Dimmer" | "Frost1" | "Frost2" | "Frost")
+                        && from.max(to) == 100.
+                    {
+                        (from / 100., to / 100.)
+                    } else {
+                        (from, to)
+                    };
+                    // Some profiles encode motor speeds as signed fractions
+                    // and give direction/stop only on the channel sets.
+                    let motor = matches!(attribute.as_str(), "Gobo1PosRotate" | "Gobo2PosRotate" | "Prism1PosRotate");
+                    let (from, to) = if motor && from.abs().max(to.abs()) == 1. {
+                        const ESTIMATE: f32 = 180.;
+                        if f.sets.first().and_then(|set| dmx(&set.dmx_from, width)) == Some(first)
+                            && f.sets.iter().any(|set| set.name.eq_ignore_ascii_case("Reverse"))
+                        {
+                            for set in &f.sets {
+                                let Some(start) = dmx(&set.dmx_from, width) else { continue };
+                                let name = set.name.to_ascii_lowercase();
+                                let to = if name.contains("stop") || name.contains("index") {
+                                    0.
+                                } else if name.contains("reverse") || name.contains("ccw") {
+                                    -ESTIMATE
+                                } else {
+                                    ESTIMATE
+                                };
+                                ranges.push(Range {
+                                    gate,
+                                    first: start,
+                                    last: max_value(width),
+                                    from: 0.,
+                                    to,
+                                    attribute: attribute.clone(),
+                                    slots: vec![],
+                                });
+                            }
+                            continue;
+                        }
+                        (from * ESTIMATE, to * ESTIMATE)
+                    } else {
+                        (from, to)
+                    };
+                    let slots = optics::slots(gdtf, f, width, &mut masks, &mut warnings);
+                    ranges.push(Range {
+                        gate,
+                        first,
+                        last: max_value(width),
+                        from,
+                        to,
+                        attribute: attribute.clone(),
+                        slots,
+                    });
+                }
+            }
+            if ranges.is_empty() && optics::linear(&patch.attribute) {
+                ranges.push(Range {
+                    gate: None,
+                    first: 0,
+                    last: max_value(width),
+                    from: 0.,
+                    to: 1.,
+                    attribute: patch.attribute.clone(),
+                    slots: vec![],
+                });
+                warnings.push(format!("{}: assuming a linear range", patch.name()));
+            }
+            ranges.sort_by_key(|r| r.first);
+            let mut ambiguous = false;
+            for i in 0..ranges.len() {
+                let (head, tail) = ranges.split_at_mut(i + 1);
+                let current = &mut head[i];
+                let next = tail.iter().find(|r| !r.gate.zip(current.gate).is_some_and(|(a, b)| a.disjoint(b)));
+                if let Some(next) = next {
+                    if current.first == next.first {
+                        ambiguous = true;
+                        break;
+                    }
+                    current.last = next.first - 1;
+                }
+            }
+            if ambiguous {
+                warnings.push(format!("{}: overlapping channel functions are unsupported", patch.name()));
+                ranges.clear();
+            }
+            ranges.retain(|r| r.from.is_finite() && r.to.is_finite());
+            if ranges.is_empty() {
+                warnings.push(format!("{}: no usable function, showing raw DMX", patch.name()));
+            }
+            if ranges.iter().any(|r| !optics::supported(&r.attribute)) {
+                warnings.push(format!("{}: includes unsupported functions", patch.name()));
+            }
+            let parts: Vec<_> = mesh
+                .parts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let part = &p.instance;
+                    (part.definition.trim() == patch.source_geometry.trim()
+                        && (part.name.trim() == patch.geometry.trim()
+                            || part.reference.as_deref() == Some(&patch.geometry)))
+                    .then_some(i)
+                })
+                .collect();
+            if parts.is_empty() {
+                warnings.push(format!("{}: geometry not found", patch.name()));
+            }
+            channels.push(Channel { patch, max: max_value(width), default: default.unwrap_or(0), ranges, parts });
+        }
+        if !resolved.virtual_channels.is_empty() {
+            warnings.push("Virtual channels are not simulated".into());
+        }
+        let flux = preview_flux(gdtf, &mesh, &mut warnings);
+        Ok(Self { mesh, channels, sizes, warnings, flux })
+    }
+
+    pub fn defaults(&self) -> Vec<Vec<u8>> {
+        let mut frame: Vec<_> = self.sizes.iter().map(|n| vec![0; *n]).collect();
+        for ch in &self.channels {
+            ch.write(&mut frame, ch.default).expect("validated DMX offsets");
+        }
+        frame
+    }
+
+    pub fn evaluate(&self, breaks: &[&[u8]]) -> Result<State, String> {
+        let mut pose = vec![Mat4::IDENTITY; self.mesh.parts.len()];
+        let mut optics = vec![optics::Optics::default(); pose.len()];
+        let mut channels = Vec::with_capacity(self.channels.len());
+        let raw = self.channels.iter().map(|ch| ch.read(breaks)).collect::<Result<Vec<_>, _>>()?;
+        for (ch, &level) in self.channels.iter().zip(&raw) {
+            let value = ch.physical_in(level, &raw);
+            channels.push(value.map(|(_, v, _)| v));
+            if let Some((attribute, v, slot)) = value {
+                for &i in &ch.parts {
+                    match attribute {
+                        "Pan" => pose[i] *= Mat4::from_rotation_z(v.to_radians()),
+                        "Tilt" => pose[i] *= Mat4::from_rotation_x(v.to_radians()),
+                        _ => optics[i].apply(attribute, v, slot),
+                    }
+                }
+            }
+        }
+        let transforms = self.mesh.posed_transforms(&|i, _| pose[i]);
+        let mut beams = Vec::new();
+        for (i, p) in self.mesh.parts.iter().enumerate() {
+            if let Some(parent) = p.instance.parent {
+                let (ancestors, current) = optics.split_at_mut(i);
+                current[0].inherit(&ancestors[parent]);
+            }
+            if let GeometryKind::Beam(data) = &p.instance.kind {
+                beams.push(Beam {
+                    part: i,
+                    origin: transforms[i].transform_point3(Vec3::ZERO),
+                    direction: transforms[i].transform_vector3(Vec3::NEG_Z).normalize_or_zero(),
+                    angle_deg: optics[i].zoom.unwrap_or(data.beam_angle_deg),
+                    field_deg: data.field_angle_deg * optics[i].zoom.map_or(1., |z| z / data.beam_angle_deg.max(0.1)),
+                    flux_lm: self.flux[i],
+                    color: optics[i].emission(data.color_temperature_k),
+                    frost: optics[i].frost,
+                    prism: optics[i].prism.clone(),
+                    rotation: optics[i].rotation,
+                    wheels: optics[i].wheels.clone(),
+                    gobo2: optics[i].second.clone(),
+                    iris: optics[i].iris,
+                    gobo: optics[i].mask.clone(),
+                    strobe_hz: optics[i].strobe,
+                    radius_mm: data.beam_radius_m * 1000.,
+                    intensity: if data.beam_type == "None" { 0. } else { optics[i].gain },
+                });
+            }
+        }
+        Ok(State { channels, transforms, beams })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dmx_value_width() {
+        assert_eq!(dmx("128/1", 2), Some(0x8080));
+        assert_eq!(dmx("128/1s", 2), Some(0x8000));
+        assert_eq!(dmx("32768/2", 1), Some(128));
+        assert_eq!(dmx("32768/1", 1), None);
+    }
+}

@@ -1,0 +1,90 @@
+//! BeamCraft native MVR viewer.
+mod demo;
+mod input;
+mod link;
+mod looks;
+mod material;
+mod mcp;
+mod media;
+mod person;
+mod rig;
+mod show;
+mod show_tools;
+mod stage;
+mod ui;
+use fixturecraft::ui::setup;
+use rig::Session;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+fn main() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let linked = args.peek().is_some_and(|s| s == "--stagecraft-link");
+    let mut session = if linked {
+        args.next();
+        if args.peek().is_some() {
+            return Err("StageCraft link requires exclusive stdin".into());
+        }
+        let Some(scene) = link::first()? else { return Ok(()) };
+        scene
+    } else if args.peek().is_some_and(|s| s == "--optics") {
+        args.next();
+        Session::optics_demo()
+    } else {
+        Session::demo()
+    };
+    let mut window_mcp = false;
+    for arg in args {
+        match arg.to_str() {
+            Some("mcp") => {
+                return mcp::serve(&mut session, std::io::stdin().lock(), std::io::stdout().lock())
+                    .map_err(|e| e.to_string());
+            }
+            Some("--mcp-window") => window_mcp = true,
+
+            Some("--help" | "-h") => {
+                println!("beamcraft [--optics | file.mvr | file.beamcraft] [mcp | --mcp-window]");
+                return Ok(());
+            }
+            _ => session.open(Path::new(&arg))?,
+        }
+    }
+    let session = Arc::new(Mutex::new(session));
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport: egui::ViewportBuilder::default().with_inner_size([1380., 850.]).with_min_inner_size([920., 560.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "BeamCraft",
+        options,
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            setup(&ctx);
+            if linked {
+                link::follow(session.clone(), ctx.clone());
+            }
+            if window_mcp {
+                let shared = session.clone();
+                let wake = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = mcp::serve_with(
+                        |name, args| {
+                            let result = shared.lock().unwrap().execute(name, args);
+                            wake.request_repaint();
+                            result
+                        },
+                        std::io::stdin().lock(),
+                        std::io::stdout().lock(),
+                    );
+                    if let Err(e) = result {
+                        eprintln!("MCP: {e}");
+                    }
+                    wake.send_viewport_cmd(egui::ViewportCommand::Close);
+                });
+            }
+            Ok(Box::new(ui::App::new(ctx, cc.wgpu_render_state.clone().ok_or("GPU unavailable")?, session)))
+        }),
+    )
+    .map_err(|e| e.to_string())
+}

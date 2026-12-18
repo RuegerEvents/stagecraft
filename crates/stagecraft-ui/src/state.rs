@@ -451,6 +451,8 @@ impl Default for ToolOptions {
 }
 
 pub struct UiState {
+    pub(crate) beamcraft: Option<crate::beamcraft::Link>,
+    pub(crate) fixturecraft: Option<crate::fixturecraft::Link>,
     pub tool: Tool,
     pub view: View,
     pub camera: Camera,
@@ -569,6 +571,8 @@ impl Default for UiState {
             view: View::Plan,
             camera: Camera::default(),
             view3d: Default::default(),
+            beamcraft: None,
+            fixturecraft: None,
             fit_pending: true,
             theme: ThemePref::System,
             layout: crate::dock::default_workspace(),

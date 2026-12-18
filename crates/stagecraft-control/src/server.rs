@@ -27,9 +27,12 @@ impl Call {
     }
 
     /// Run the call on the engine and an extension registry (the GUI's `ui.*`).
-    pub fn answer_with(self, engine: &mut Engine, ext: &mut dyn Extension) {
+    /// Return whether the command succeeded, for post-command UI updates.
+    pub fn answer_with(self, engine: &mut Engine, ext: &mut dyn Extension) -> bool {
         let out = handle_with(engine, ext, &self.method, self.params.clone());
+        let success = out.is_ok();
         let _ = self.reply.send(out);
+        success
     }
 
     /// Answer later, e.g. after a screenshot has been taken.

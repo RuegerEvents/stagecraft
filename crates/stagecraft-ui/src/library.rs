@@ -441,6 +441,12 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         }
         let active = s.ui.options.fixture_type == ft.key;
         let (r, cells, ink) = listview::row(ui, &cols, active, &format!("Fixture type {}", ft.key));
+        r.context_menu(|ui| {
+            if ui.button(t("cmd.ui.fixturecraft_open")).clicked() {
+                ui.close();
+                let _ = s.run("ui.fixturecraft_open", json!({"key":ft.key}));
+            }
+        });
         symbol_preview(ui, &doc, &ft.key, cells[0].shrink(2.0), ink);
         let name = if ft.placeholder { tf("library.placeholder_name", &[("name", &ft.name)]) } else { ft.name.clone() };
         listview::cell(ui, cells[1], &name, ink, false);

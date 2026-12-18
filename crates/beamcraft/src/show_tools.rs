@@ -1,0 +1,172 @@
+//! MCP tool descriptions for BeamCraft show sessions.
+use craft_mcp_server::{Effect, tool};
+use serde_json::{Value, json};
+
+pub fn tools() -> Vec<Value> {
+    let vector = |description: &str| {
+        json!({
+            "type": "array", "description": description,
+            "minItems": 3, "maxItems": 3, "items": {"type": "number"}
+        })
+    };
+    let schema = |properties, required: &[&str]| json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
+    let number = |description: &str| json!({"type": "number", "description": description});
+    let pixels = json!({"type": "integer", "minimum": 64, "maximum": 4096});
+    let name = json!({"type": "string"});
+    let named = schema(json!({"name": name}), &["name"]);
+    let recall = schema(
+        json!({
+            "name": name,
+            "seconds": {"type": "number", "minimum": 0, "maximum": 120, "description": "Transition time in seconds"}
+        }),
+        &["name"],
+    );
+    let index = json!({"type": "integer", "minimum": 0, "description": "Zero-based stage object index"});
+    let position = vector("Stage position [x, y, z] in millimetres");
+    let target = vector("Projector aim point [x, y, z] in millimetres");
+    let height = number("Height in millimetres");
+    let width = number("Width in millimetres");
+    let yaw = number("Yaw in degrees");
+    let brightness = json!({"type": "number", "minimum": 0, "maximum": 5});
+
+    vec![
+        tool(
+            "show_info",
+            "Inspect show",
+            "Inspect the current show session, stored looks and cameras, stage objects and fog settings.",
+            schema(json!({}), &[]),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "show_save",
+            "Save show",
+            "Save the current show to a local file.",
+            schema(json!({"path": {"type": "string"}, "overwrite": {"type": "boolean"}}), &["path"]),
+            Effect::Files,
+        ),
+        tool("look_store", "Store look", "Store the current lighting look under a name.", named.clone(), Effect::Edits),
+        tool(
+            "look_recall",
+            "Recall look",
+            "Recall a named lighting look with an optional fade.",
+            recall.clone(),
+            Effect::Edits,
+        ),
+        tool("look_delete", "Delete look", "Delete a stored lighting look by name.", named.clone(), Effect::Edits),
+        tool(
+            "camera_store",
+            "Store camera",
+            "Store the current camera view under a name.",
+            named.clone(),
+            Effect::Edits,
+        ),
+        tool(
+            "camera_recall",
+            "Recall camera",
+            "Recall a named camera view with an optional transition.",
+            recall,
+            Effect::Edits,
+        ),
+        tool("camera_delete", "Delete camera", "Delete a stored camera view by name.", named, Effect::Edits),
+        tool(
+            "camera_set",
+            "Set camera",
+            "Set the preview camera pose and field of view.",
+            schema(
+                json!({
+                    "target": vector("Camera orbit target [x, y, z] in millimetres"),
+                    "yaw": yaw,
+                    "pitch": {"type": "number", "minimum": -89, "maximum": 89, "description": "Pitch in degrees"},
+                    "distance": {"type": "number", "minimum": 10, "maximum": 500000, "description": "Distance from target in millimetres"},
+                    "fov": {"type": "number", "minimum": 5, "maximum": 120, "description": "Field of view in degrees"}
+                }),
+                &["target", "yaw", "pitch", "distance", "fov"],
+            ),
+            Effect::Edits,
+        ),
+        tool(
+            "render_png",
+            "Render PNG",
+            "Render the current show and camera to a local PNG. Dimensions are in pixels. Enable offline for a higher-quality render.",
+            schema(
+                json!({
+                    "path": {"type": "string"},
+                    "width": pixels,
+                    "height": pixels,
+                    "offline": {"type": "boolean"},
+                    "overwrite": {"type": "boolean"}
+                }),
+                &["path"],
+            ),
+            Effect::Files,
+        ),
+        tool(
+            "stage_add",
+            "Add stage object",
+            "Add a person, LED wall, or projector. Walls and projectors can use a local media file.",
+            schema(
+                json!({
+                    "kind": {"type": "string", "enum": ["person", "wall", "projector"]},
+                    "position": position,
+                    "height": height,
+                    "width": width,
+                    "yaw": yaw,
+                    "brightness": brightness,
+                    "path": {"type": "string", "description": "Local image or video file"},
+                    "target": target
+                }),
+                &["kind", "position"],
+            ),
+            Effect::Files,
+        ),
+        tool(
+            "stage_update",
+            "Update stage object",
+            "Edit the supplied fields for a stage object by index.",
+            schema(
+                json!({
+                    "index": index,
+                    "position": position,
+                    "height": height,
+                    "width": width,
+                    "yaw": yaw,
+                    "brightness": brightness,
+                    "target": target
+                }),
+                &["index"],
+            ),
+            Effect::Edits,
+        ),
+        tool(
+            "stage_remove",
+            "Remove stage object",
+            "Remove a stage object by index.",
+            schema(json!({"index": index}), &["index"]),
+            Effect::Edits,
+        ),
+        tool(
+            "fog_set",
+            "Set fog",
+            "Adjust the wind vector or assign fixture channels to haze and fog sources.",
+            schema(
+                json!({
+                    "wind": vector("Wind velocity [x, y, z] in metres per second"),
+                    "sources": {
+                        "type": "array",
+                        "items": schema(
+                            json!({
+                                "uuid": {"type": "string", "description": "Fixture UUID"},
+                                "channel": {"type": "integer", "minimum": 0, "description": "Zero-based emission channel index"},
+                                "kind": {"type": "string", "enum": ["haze", "fog"]},
+                                "fan": {"type": "integer", "minimum": 0, "description": "Zero-based fan channel index"}
+                            }),
+                            &["uuid", "channel"]
+                        )
+                    }
+                }),
+                &[],
+            ),
+            Effect::Edits,
+        ),
+    ]
+}

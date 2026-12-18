@@ -72,6 +72,37 @@ pub(crate) fn parse_description(xml: &[u8], warnings: &mut Vec<Warning>) -> Resu
     if let Some(pd) = child(ft, "PhysicalDescriptions") {
         out.physical = p.physical(pd);
     }
+    if let Some(wheels) = child(ft, "Wheels") {
+        for wheel in wheels.elements().filter(|n| n.name == "Wheel") {
+            let mut parsed = Wheel { name: attr(wheel, "Name"), ..Wheel::default() };
+            for slot in wheel.elements().filter(|n| n.name == "Slot") {
+                let cie = |v: &str| {
+                    let mut fields = v.trim().trim_matches(['{', '}']).split(',');
+                    let xy_y =
+                        [parse_float(fields.next()?)?, parse_float(fields.next()?)?, parse_float(fields.next()?)?];
+                    fields.next().is_none().then_some(xy_y)
+                };
+                let facets = slot
+                    .elements()
+                    .filter(|n| n.name == "Facet")
+                    .filter_map(|facet| {
+                        let rotation = facet.attr("Rotation").and_then(parse_matrix)?;
+                        Some(PrismFacet {
+                            rotation: glam::Mat3::from_mat4(rotation),
+                            color: facet.attr("Color").and_then(cie),
+                        })
+                    })
+                    .collect();
+                parsed.slots.push(WheelSlot {
+                    name: attr(slot, "Name"),
+                    color: slot.attr("Color").and_then(cie),
+                    facets,
+                    media_file_name: opt_attr(slot, "MediaFileName").filter(|s| !s.trim().is_empty()),
+                });
+            }
+            out.wheels.push(parsed);
+        }
+    }
     if let Some(models) = child(ft, "Models") {
         for m in models.elements().filter(|n| n.name == "Model") {
             out.models.push(p.model(m));
@@ -142,7 +173,7 @@ pub(crate) fn parse_float(s: &str) -> Option<f32> {
 /// `{a,b,c,d}{e,f,g,h}{i,j,k,l}{m,n,o,p}`: rows, translation in the 4th column.
 /// A 3×3 rotation (`Rotation` type) or 3 rows are padded with identity. When the
 /// translation sits in the 4th row instead (seen in old files), it is moved.
-pub(crate) fn parse_matrix(s: &str) -> Option<Mat4> {
+pub fn parse_matrix(s: &str) -> Option<Mat4> {
     let rows: Vec<Vec<f32>> = s
         .split('}')
         .map(|r| r.trim().trim_start_matches('{').trim())
@@ -420,6 +451,18 @@ impl Parser<'_> {
                         physical_from: f.attr("PhysicalFrom").and_then(parse_float),
                         physical_to: f.attr("PhysicalTo").and_then(parse_float),
                         wheel: opt_attr(f, "Wheel"),
+                        mode_master: opt_attr(f, "ModeMaster"),
+                        mode_from: opt_attr(f, "ModeFrom"),
+                        mode_to: opt_attr(f, "ModeTo"),
+                        sets: f
+                            .elements()
+                            .filter(|c| c.name == "ChannelSet")
+                            .map(|c| ChannelSet {
+                                name: attr(c, "Name"),
+                                dmx_from: attr(c, "DMXFrom"),
+                                wheel_slot_index: c.attr("WheelSlotIndex").and_then(|v| v.trim().parse().ok()),
+                            })
+                            .collect(),
                     })
                     .collect(),
             })

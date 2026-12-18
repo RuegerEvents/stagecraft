@@ -32,6 +32,7 @@ use std::fmt;
 pub use archive::Archive;
 pub use dmx::{PatchedChannel, ResolvedMode};
 pub use mesh::{FixtureMesh, Lod, Mesh, MeshPart};
+pub use parse::parse_matrix;
 pub use silhouette::Silhouette;
 pub use types::*;
 

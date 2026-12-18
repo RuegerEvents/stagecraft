@@ -13,6 +13,7 @@
 mod archive;
 mod check;
 pub mod glb;
+pub mod link;
 mod matrix;
 mod model;
 mod read;

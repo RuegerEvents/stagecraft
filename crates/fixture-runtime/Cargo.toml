@@ -1,0 +1,11 @@
+[package]
+name = "fixture-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+stagecraft-gdtf.workspace = true
+glam.workspace = true
+image.workspace = true

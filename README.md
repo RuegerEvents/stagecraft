@@ -81,6 +81,38 @@ scripts/macos-dmg.sh                       # dist/StageCraft-<version>-macos-arm
 On Linux, install the windowing and GTK headers first (see
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) for the list).
 
+## FixtureCraft and BeamCraft
+
+[FixtureCraft](crates/fixturecraft/README.md) is a native GDTF viewer and editor.
+Run `cargo run -p fixturecraft -- --edit` to try the moving head. Edit channel
+ranges or geometry, compare the light with the original at the same DMX values
+and export a verified copy. [Review measurements from chat](crates/fixturecraft/README.md#model-a-fixture-from-measurements)
+to build a moving head or correct an existing profile through MCP.
+
+[BeamCraft](crates/beamcraft/README.md) opens a whole MVR rig in a native
+visualizer. Run `cargo run -p beamcraft` to try the demo stage with RGBW spots,
+gobos and multicell bars. Open **DMX input** to receive Art-Net or sACN from
+a console. Both apps share fixture evaluation and GPU rendering.
+
+### Edit an embedded fixture
+
+Build all three apps with `cargo build -p stagecraft-app -p fixturecraft -p beamcraft`.
+Right-click a fixture in plan or 3D and choose **Edit in FixtureCraft…**.
+The editor opens its embedded profile in the patched mode. BeamCraft follows
+the draft across every fixture using that library entry. Use **Show original**
+and **Show draft** for comparison. **Apply to project** updates the open plan
+in one undo step. Save the project in StageCraft when ready.
+[Workflow, patch checks and automation](crates/fixturecraft/README.md#stagecraft-link).
+
+### Open the current plan in BeamCraft
+
+Build both binaries together with `cargo build -p stagecraft-app -p beamcraft`.
+In the StageCraft window, choose **File → Open in BeamCraft…** or click the
+cube beside the view selector. The linked window follows the current plan,
+including unsaved edits and undo. Click the cube again to bring that window
+forward. **File → Stop BeamCraft link** leaves the last rig open.
+[Link behaviour and limitations](crates/beamcraft/README.md#stagecraft-link).
+
 ## Drive it from the outside
 
 Every function is a command with a JSON schema. A running app announces itself on

@@ -1,6 +1,7 @@
 //! The files of a GDTF zip, held in memory.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::{GdtfError, Warning};
 
@@ -14,7 +15,7 @@ pub const MAX_ENTRIES: u64 = 20_000;
 /// All entries of the archive by path (as stored, `/` separated, no leading `./`).
 #[derive(Debug, Clone, Default)]
 pub struct Archive {
-    files: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Arc<Vec<u8>>>,
 }
 
 impl Archive {
@@ -36,7 +37,9 @@ impl Archive {
             let name = normalize(&raw);
             match zip.read(&raw, MAX_ENTRY) {
                 Ok(Some(data)) => {
-                    files.insert(name, data);
+                    if files.insert(name.clone(), Arc::new(data)).is_some() {
+                        warnings.push(Warning::new("archive", format!("duplicate normalized path {name}")));
+                    }
                 }
                 Ok(None) => {}
                 Err(e @ craft_zip::Error::BudgetSpent { .. }) => return Err(GdtfError::Zip(e.to_string())),
@@ -51,7 +54,20 @@ impl Archive {
 
     /// Builds an archive from path/bytes pairs (tests, or callers that unpacked already).
     pub fn from_files(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
-        Self { files: files.into_iter().map(|(k, v)| (normalize(&k), v)).collect() }
+        Self { files: files.into_iter().map(|(k, v)| (normalize(&k), Arc::new(v))).collect() }
+    }
+
+    /// Replace the root XML while sharing mesh, image and vendor files with the original.
+    pub fn with_description(&self, xml: Vec<u8>) -> Self {
+        let mut next = self.clone();
+        let key = next
+            .files
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case("description.xml"))
+            .cloned()
+            .unwrap_or_else(|| "description.xml".into());
+        next.files.insert(key, Arc::new(xml));
+        next
     }
 
     /// Exact path, then case-insensitive.

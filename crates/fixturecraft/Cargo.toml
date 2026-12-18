@@ -1,0 +1,31 @@
+[package]
+name = "fixturecraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fixture-runtime.workspace = true
+lighting-renderer.workspace = true
+stagecraft-gdtf.workspace = true
+stagecraft-mvr.workspace = true
+egui.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+craft-dialogs.workspace = true
+craft-ui.workspace = true
+craft-mcp-server.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+roxmltree.workspace = true
+zip.workspace = true
+craft-atomic.workspace = true
+uuid.workspace = true
+glam.workspace = true
+pollster = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+image.workspace = true
+egui_kittest.workspace = true

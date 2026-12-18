@@ -14,16 +14,33 @@ VERSION="${VERSION#v}"
 APP_NAME="StageCraft"
 BUNDLE_ID="events.rueger.stagecraft"
 TARGET=aarch64-apple-darwin
-DIST=dist
+DIST="${STAGECRAFT_DIST:-dist}"
 APP="$DIST/$APP_NAME.app"
 DMG="$DIST/StageCraft-$VERSION-macos-arm64.dmg"
 
 rustup target add "$TARGET" >/dev/null 2>&1 || true
-cargo build --release --locked --target "$TARGET" -p stagecraft-app --bin stagecraft
+# Packaging also runs against older tags which predate BeamCraft.
+packages=(-p stagecraft-app)
+if [[ -f crates/beamcraft/Cargo.toml ]]; then
+  packages+=(-p beamcraft)
+fi
+if [[ -f crates/fixturecraft/Cargo.toml ]]; then
+  packages+=(-p fixturecraft)
+fi
+cargo build --release --locked --target "$TARGET" "${packages[@]}" --bins
 
 rm -rf "$APP" "$DMG"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "target/$TARGET/release/stagecraft" "$APP/Contents/MacOS/stagecraft"
+
+if [[ -f crates/beamcraft/Cargo.toml ]]; then
+  cp "target/$TARGET/release/beamcraft" "$APP/Contents/MacOS/beamcraft"
+  codesign --force --sign - "$APP/Contents/MacOS/beamcraft"
+fi
+if [[ -f crates/fixturecraft/Cargo.toml ]]; then
+  cp "target/$TARGET/release/fixturecraft" "$APP/Contents/MacOS/fixturecraft"
+  codesign --force --sign - "$APP/Contents/MacOS/fixturecraft"
+fi
 
 # Icon: assets/app-icon/stagecraft-1024.png (rendered from stagecraft.svg) as an .icns.
 ICONSET="$DIST/AppIcon.iconset"

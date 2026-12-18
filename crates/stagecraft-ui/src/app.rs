@@ -92,6 +92,8 @@ impl Studio {
             self.ui.remember_file(&path);
         }
         if matches!(name, "doc.open" | "doc.new") {
+            self.ui.beamcraft = None;
+            self.ui.fixturecraft = None;
             // A paste into another document starts where the copy was.
             self.ui.pastes = 0;
             self.ui.fit_pending = true;
@@ -397,8 +399,9 @@ impl StageApp {
                 }
                 continue;
             }
-            call.answer_with(&mut self.studio.engine, &mut UiExtension { ui: &mut self.studio.ui });
-            if let Some(c) = command {
+            if call.answer_with(&mut self.studio.engine, &mut UiExtension { ui: &mut self.studio.ui })
+                && let Some(c) = command
+            {
                 self.studio.after(&c);
             }
         }
@@ -458,6 +461,9 @@ impl eframe::App for StageApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.answer_calls(ctx);
+        // Both children must keep receiving updates when their windows cover the plan.
+        crate::fixturecraft::tick(&mut self.studio, ctx);
+        crate::beamcraft::tick(&mut self.studio, ctx);
         // Quit and the close button: ask first when there are unsaved changes. The runtime
         // holds the close while the question is up; the answer closes the window again.
         if self.studio.ui.quit_confirmed && !self.closing {

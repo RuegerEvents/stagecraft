@@ -224,7 +224,7 @@ pub fn toolbar(ui: &mut Ui, s: &mut Studio) {
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = BUTTON_GAP;
         ui.add_space(10.0);
-        let right = 330.0;
+        let right = 365.0;
         let avail = (ui.available_width() - right).max(0.0);
         let widths: Vec<f32> =
             TOOLBAR.iter().map(|g| g.len() as f32 * (BUTTON + BUTTON_GAP) - BUTTON_GAP + GROUP_GAP).collect();
@@ -287,6 +287,19 @@ pub fn toolbar(ui: &mut Ui, s: &mut Studio) {
                 (View::Split, "view.split"),
                 (View::Sheets, "view.sheets"),
             ];
+            let beamcraft_label = t("cmd.ui.beamcraft_open");
+            let beamcraft = icon(
+                ui,
+                &format!("Toolbar {}", beamcraft_label.trim_end_matches('…')),
+                "box",
+                BUTTON,
+                ICON,
+                s.ui.beamcraft.is_some(),
+                beamcraft_label,
+            );
+            if beamcraft.clicked() {
+                run(s, "ui.beamcraft_open");
+            }
             let items: Vec<(String, String, bool)> = views
                 .iter()
                 .map(|(v, key)| {

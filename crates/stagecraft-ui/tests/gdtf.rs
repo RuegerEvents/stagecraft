@@ -280,3 +280,24 @@ fn table_edits_type_mode_and_addresses() {
     );
     assert_eq!(text, "overlaps 1");
 }
+
+#[test]
+fn right_click_on_plan_targets_a_fixture_with_an_embedded_type() {
+    let mut engine = Engine::new();
+    stagecraft_ui::demo::import_types(&mut engine);
+    engine.execute("fixture.create", json!({"gdtf":stagecraft_ui::demo::SPOT,"position":[0,0,3000]})).unwrap();
+    let mut h = harness(engine);
+    let pos = h.state().ui.camera.to_screen([0., 0.]);
+    h.hover_at(pos);
+    h.run_steps(3);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(4);
+    assert!(h.query_by_label("Edit in FixtureCraft…").is_some());
+}

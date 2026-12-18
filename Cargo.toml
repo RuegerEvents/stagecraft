@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/fixture-runtime",
+    "crates/lighting-renderer",
+    "crates/fixturecraft",
+    "crates/beamcraft",
     "crates/stagecraft-core",
     "crates/stagecraft-gdtf",
     "crates/stagecraft-geom",
@@ -21,6 +25,8 @@ authors = ["Hannes Rüger <hannes@rueger.events>"]
 license = "MIT"
 
 [workspace.dependencies]
+fixture-runtime = { path = "crates/fixture-runtime" }
+lighting-renderer = { path = "crates/lighting-renderer" }
 stagecraft-core = { path = "crates/stagecraft-core" }
 stagecraft-control = { path = "crates/stagecraft-control" }
 stagecraft-gdtf = { path = "crates/stagecraft-gdtf" }
