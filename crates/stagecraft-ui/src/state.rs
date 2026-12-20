@@ -479,7 +479,7 @@ pub struct UiState {
     /// File > Open Recent lists them.
     pub recent_files: Vec<PathBuf>,
     /// Files to open or import on the next frame (`ui.open_files`, a drop on the window,
-    /// the Finder or the Dock through `macos.rs`); `Studio::open_paths` sorts them.
+    /// the Finder or the Dock through `craft-desktop`); `Studio::open_paths` sorts them.
     pub open_queue: Vec<PathBuf>,
     /// What Edit > Copy took (`object.copy`'s clip), for Edit > Paste; in memory only.
     pub clipboard: Option<serde_json::Value>,

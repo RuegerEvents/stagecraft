@@ -132,6 +132,7 @@ scripts/macos-quicklook.sh "$APP" "$BUNDLE_ID"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
+if [[ "${STAGECRAFT_APP_ONLY:-0}" == 1 ]]; then exit 0; fi
 STAGE="$DIST/dmg"
 rm -rf "$STAGE" && mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"

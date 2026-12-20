@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+craft-desktop = { path = "../craft-desktop" }
 zip.workspace = true
 craft-atomic.workspace = true
 pollster = "1"

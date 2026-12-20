@@ -44,11 +44,12 @@ fn main() -> Result<(), String> {
         viewport: egui::ViewportBuilder::default().with_inner_size([1320., 820.]).with_min_inner_size([980., 580.]),
         ..Default::default()
     };
-    eframe::run_native(
+    craft_desktop::run_native(
         "FixtureCraft",
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
+            craft_desktop::set_wake(&ctx);
             ui::setup(&ctx);
             if window_mcp {
                 let shared = session.clone();
@@ -76,5 +77,4 @@ fn main() -> Result<(), String> {
             ))
         }),
     )
-    .map_err(|e| e.to_string())
 }

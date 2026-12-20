@@ -8,6 +8,7 @@ license.workspace = true
 
 # A library, so egui_kittest can drive every screen headlessly. `run` opens the window.
 [dependencies]
+craft-desktop = { path = "../craft-desktop" }
 tempfile.workspace = true
 stagecraft-core.workspace = true
 stagecraft-mvr.workspace = true
@@ -37,13 +38,8 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
-# The event loop `run` builds itself, so the app delegate is in place before it runs (`macos.rs`).
+# The event loop `run` builds itself, so the app delegate is in place before it runs (`craft-desktop`).
 winit = "0.30"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6.4"
-objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSDocumentController", "NSResponder", "NSWindow"] }
 
 [dev-dependencies]
 stagecraft-gdtf = { workspace = true, features = ["share"] }

@@ -76,6 +76,8 @@ You need a recent stable Rust toolchain (edition 2024).
 cargo run -p stagecraft-app --release      # the app
 cargo test                                 # the test suite
 scripts/macos-dmg.sh                       # dist/StageCraft-<version>-macos-arm64.dmg
+scripts/macos-beamcraft.sh                 # dist/editor/BeamCraft.app (.beamcraft and .mvr)
+scripts/macos-fixturecraft.sh              # dist/editor/FixtureCraft.app (.gdtf)
 ```
 
 On Linux, install the windowing and GTK headers first (see

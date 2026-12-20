@@ -479,7 +479,7 @@ impl App {
     fn proceed(&mut self, ui: &Ui, s: &mut Session, action: Action) {
         let edit = self.editor.active || matches!(action, Action::New(_));
         self.error = match action {
-            Action::Open(path) => s.open(&path),
+            Action::Open(path) => s.open(&path).map(|()| craft_desktop::note_recent(&path)),
             Action::New(template) => s
                 .new_profile(template)
                 .and_then(|()| if template == "measured_head" { s.begin_measurements() } else { Ok(()) }),
@@ -512,7 +512,7 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.request(ui, &mut s, Action::Close);
         }
-        let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        let dropped = craft_desktop::open_request(ui);
         if let Some(path) = dropped {
             self.request(ui, &mut s, Action::Open(path));
         }

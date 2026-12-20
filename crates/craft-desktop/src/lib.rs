@@ -1,4 +1,4 @@
-//! What StageCraft tells AppKit and hears from it, beyond the menus (craft-menu) and the
+//! What the desktop apps tell AppKit and hear from it, beyond the menus (craft-menu) and the
 //! window frame (craft-window):
 //!
 //! - [`install_delegate`]: `application:openURLs:` for the application delegate, which takes
@@ -73,7 +73,7 @@ mod imp {
         // class. AppKit asks the delegate whether it responds when the open event arrives, which
         // is after this, during launch.
         let Some(delegate) = NSApplication::sharedApplication(mtm).delegate() else {
-            eprintln!("stagecraft: no application delegate; files from the Finder will not open");
+            eprintln!("craft-desktop: no application delegate; files from the Finder will not open");
             return;
         };
         let class: &AnyClass = AsRef::<AnyObject>::as_ref(&*delegate).class();
@@ -90,7 +90,7 @@ mod imp {
             objc2::ffi::class_addMethod(class as *const AnyClass as *mut AnyClass, selector, imp, c"v@:@@".as_ptr())
         };
         if !added.as_bool() {
-            eprintln!("stagecraft: could not take files from the Finder");
+            eprintln!("craft-desktop: could not take files from the Finder");
         }
     }
 
@@ -148,4 +148,25 @@ pub fn set_document(title: &str, path: Option<&Path>, edited: bool) {
     imp::set_document(title, path, edited);
     #[cfg(not(target_os = "macos"))]
     let _ = (title, path, edited);
+}
+
+/// Install the Finder callback before AppKit delivers the launch document.
+pub fn run_native(
+    name: &str,
+    options: eframe::NativeOptions,
+    creator: eframe::AppCreator<'static>,
+) -> Result<(), String> {
+    let events =
+        winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build().map_err(|e| e.to_string())?;
+    install_delegate();
+    let mut app = eframe::create_native(name, options, creator, &events);
+    events.run_app(&mut app).map_err(|e| e.to_string())
+}
+
+/// Single-document editors use the same open and discard flow for Finder and drops.
+pub fn open_request(ui: &egui::Ui) -> Option<PathBuf> {
+    take_opened()
+        .into_iter()
+        .next()
+        .or_else(|| ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())))
 }

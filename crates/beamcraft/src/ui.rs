@@ -559,7 +559,7 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.discard(None);
         }
-        if let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+        if let Some(path) = craft_desktop::open_request(ui) {
             if s.show.dirty {
                 self.discard(Some(path));
             } else {

@@ -139,10 +139,10 @@ must stay watertight; `tests/geom.rs` checks all kinds at all levels.
   Register live editor visibility in `dialog_ui::escape` so the frontmost editor handles
   Escape before the canvas.
 - Files (`dialogs.rs`): every way in (Open Recent = `ui.open_files`, a drop on the window,
-  Finder/Dock through `macos.rs`) ends in `Studio::open_paths`, which opens `.stagecraft`
+  Finder/Dock through `craft-desktop`) ends in `Studio::open_paths`, which opens `.stagecraft`
   (`FileRequest::OpenPath`, asks about unsaved changes) and imports the rest by extension.
   File > Open Recent (`UiState.recent_files`, `Prefs.files`, `ui.recent_files`,
-  `ui.clear_recent`) is filled in `Studio::after` on `doc.open`/`doc.save`. `macos.rs` is the
+  `ui.clear_recent`) is filled in `Studio::after` on `doc.open`/`doc.save`. `craft-desktop` is the
   only AppKit code: `application:openURLs:` added to winit's app delegate class (winit
   panics on a delegate of our own) in `run` before the event loop runs, which is why `run`
   builds the loop itself (`eframe::create_native`), `NSDocumentController` recents (Dock menu; only

@@ -1,0 +1,16 @@
+[package]
+name = "craft-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+egui.workspace = true
+eframe.workspace = true
+winit = "0.30"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSDocumentController", "NSResponder", "NSWindow"] }

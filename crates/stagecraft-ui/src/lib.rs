@@ -32,7 +32,7 @@ pub mod lengths;
 pub mod library;
 mod library_drag;
 pub mod listview;
-pub mod macos;
+pub use craft_desktop as macos;
 pub mod menu;
 pub mod onboarding;
 pub mod palette;

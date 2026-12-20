@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+craft-desktop = { path = "../craft-desktop" }
 fixture-runtime.workspace = true
 lighting-renderer.workspace = true
 stagecraft-gdtf.workspace = true

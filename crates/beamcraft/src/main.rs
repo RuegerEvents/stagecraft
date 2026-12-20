@@ -80,11 +80,12 @@ fn main() -> Result<(), String> {
         viewport: egui::ViewportBuilder::default().with_inner_size([1380., 850.]).with_min_inner_size([920., 560.]),
         ..Default::default()
     };
-    eframe::run_native(
+    craft_desktop::run_native(
         "BeamCraft",
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
+            craft_desktop::set_wake(&ctx);
             setup(&ctx);
             if linked {
                 link::follow(session.clone(), ctx.clone());
@@ -111,5 +112,4 @@ fn main() -> Result<(), String> {
             Ok(Box::new(ui::App::new(ctx, cc.wgpu_render_state.clone().ok_or("GPU unavailable")?, session)))
         }),
     )
-    .map_err(|e| e.to_string())
 }

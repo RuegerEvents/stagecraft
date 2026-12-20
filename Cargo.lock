@@ -564,6 +564,7 @@ name = "beamcraft"
 version = "0.2.0"
 dependencies = [
  "craft-atomic",
+ "craft-desktop",
  "craft-dialogs",
  "craft-mcp-server",
  "dirs",
@@ -1251,6 +1252,18 @@ source = "git+https://github.com/storytold/craft-libs?rev=e9da0dfb37ab5e35c4c6f3
 dependencies = [
  "serde_json",
  "subtle",
+]
+
+[[package]]
+name = "craft-desktop"
+version = "0.2.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "winit",
 ]
 
 [[package]]
@@ -2512,6 +2525,7 @@ name = "fixturecraft"
 version = "0.2.0"
 dependencies = [
  "craft-atomic",
+ "craft-desktop",
  "craft-dialogs",
  "craft-mcp-server",
  "craft-ui",
@@ -6703,6 +6717,7 @@ version = "0.2.0"
 dependencies = [
  "bytemuck",
  "craft-behavior",
+ "craft-desktop",
  "craft-dialogs",
  "craft-host",
  "craft-menu",
@@ -6717,9 +6732,6 @@ dependencies = [
  "egui_kittest",
  "glam",
  "image",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
  "pollster 1.0.2",
  "resvg 0.50.0",
  "schemars",

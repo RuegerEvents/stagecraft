@@ -630,7 +630,7 @@ pub fn run(engine: Engine) -> Result<(), String> {
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     // Our own event loop (eframe's `run_native` builds one inside), so the app delegate that
     // takes files from the Finder and the Dock is set before AppKit finishes launching and
-    // delivers the file that started the app (`macos.rs`).
+    // delivers the file that started the app (`craft-desktop`).
     let event_loop =
         winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build().map_err(|e| e.to_string())?;
     crate::macos::install_delegate();

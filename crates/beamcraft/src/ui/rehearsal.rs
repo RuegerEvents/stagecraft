@@ -232,6 +232,7 @@ impl Panel {
             Request::Discard => return Ok(()),
             Request::Open => {
                 s.open(path)?;
+                craft_desktop::note_recent(path);
                 *self = Self::default();
             }
             Request::Attach(id) => s.attach(id, path, None)?,

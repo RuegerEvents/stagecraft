@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/craft-desktop",
     "crates/fixture-runtime",
     "crates/lighting-renderer",
     "crates/fixturecraft",
