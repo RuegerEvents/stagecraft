@@ -75,9 +75,14 @@ fn main() -> Result<(), String> {
         }
     }
     let session = Arc::new(Mutex::new(session));
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/app-icon/beamcraft-256.png"))
+        .map_err(|e| e.to_string())?;
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default().with_inner_size([1380., 850.]).with_min_inner_size([920., 560.]),
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
+            .with_inner_size([1380., 850.])
+            .with_min_inner_size([920., 560.]),
         ..Default::default()
     };
     craft_desktop::run_native(

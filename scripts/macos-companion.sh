@@ -38,7 +38,15 @@ with open(app + '/Contents/Info.plist', 'wb') as f:
 PY
 icons="$(mktemp -d)"
 trap 'rm -rf "$icons"' EXIT
-swift scripts/macos-icon.swift "$1" "$icons/AppIcon.iconset"
+mkdir "$icons/AppIcon.iconset"
+for size in 16 32 128 256 512; do
+  for scale in 1 2; do
+    suffix=""
+    if [[ $scale == 2 ]]; then suffix="@2x"; fi
+    px=$((size * scale))
+    sips -z "$px" "$px" "assets/app-icon/$bin-1024.png" --out "$icons/AppIcon.iconset/icon_${size}x$size$suffix.png" >/dev/null
+  done
+done
 iconutil -c icns "$icons/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
