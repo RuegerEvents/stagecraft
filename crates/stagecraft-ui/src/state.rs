@@ -206,6 +206,7 @@ pub enum PanelKind {
     Canvas,
     Layers,
     Tags,
+    Variants,
     /// The sheet list (Sheets mode).
     Sheets,
     /// Fixture types of the document.
@@ -466,6 +467,7 @@ pub struct UiState {
     pub hidden_tags: BTreeSet<Id>,
     /// New objects without a parent go here.
     pub active_layer: Option<Id>,
+    pub loads: bool,
     pub snap: SnapSettings,
     pub options: ToolOptions,
     pub gesture: Gesture,
@@ -545,6 +547,7 @@ pub enum FileRequest {
     SaveAs,
     /// Export every sheet as one PDF.
     ExportPdf,
+    BeautyShot(Id, Option<Id>),
     /// Pick a logo for the title block.
     Logo,
     /// Import `.gdtf` files into the library.
@@ -552,6 +555,9 @@ pub enum FileRequest {
     /// Import an `.mvr` file into the document.
     ImportMvr,
     /// Write the document as `.mvr`.
+    ImportSet(String),
+    ExportSet(String),
+    ExportMaterials(bool),
     ExportMvr,
     /// Import a 3D model (`dialogs::MODEL_EXTENSIONS`).
     ImportModel,
@@ -578,6 +584,7 @@ impl Default for UiState {
             layout: crate::dock::default_workspace(),
             hidden_tags: BTreeSet::new(),
             active_layer: None,
+            loads: false,
             snap: SnapSettings::default(),
             options: ToolOptions::default(),
             gesture: Gesture::default(),
@@ -615,6 +622,7 @@ impl Default for UiState {
 
 impl UiState {
     pub fn set_tool(&mut self, tool: Tool) {
+        self.library.designs.pending = None;
         self.tool = tool;
         self.gesture = Gesture::default();
     }

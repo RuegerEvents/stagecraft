@@ -1,11 +1,13 @@
+mod desk;
 pub(crate) mod export;
+mod refine;
 mod rehearsal;
 use crate::Session;
 use craft_dialogs::{Answer, Dialogs, FileDialog, Message, MessageButtons, MessageLevel, MessageResult, Wake};
 use egui::{Color32, RichText, Ui};
 use egui_wgpu::{RenderState, wgpu};
 use fixture_runtime::State;
-use fixturecraft::ui::{ACCENT, MUTED, Orbit, PANEL, atmosphere, channel_controls};
+use fixturecraft::ui::{ACCENT, MUTED, Orbit, PANEL, atmosphere};
 use glam::Vec3;
 use lighting_renderer::{Batch, Instance, Mode, Model, Renderer, Target};
 use std::sync::{Arc, Mutex};
@@ -25,6 +27,20 @@ struct Scene {
 }
 
 impl Scene {
+    fn pick_surface(&self, s: &Session, eye: Vec3, dir: Vec3) -> Option<(usize, f32)> {
+        self.scenery
+            .iter()
+            .zip(&s.scenery)
+            .enumerate()
+            .flat_map(|(i, (model, item))| {
+                item.placements
+                    .iter()
+                    .filter_map(move |&placement| model.hit_distance(placement, eye, dir).map(|d| (i, d)))
+            })
+            .filter(|(_, d)| *d > 5. && d.is_finite())
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     fn render(
         &mut self,
         renderer: &mut Renderer,
@@ -60,7 +76,7 @@ impl Scene {
             }
         }
         renderer.effects = effects;
-        let states: Vec<_> = s.units.iter().map(|u| u.live.as_ref().or(u.device.as_ref()).map(|d| d.state())).collect();
+        let states: Vec<_> = s.units.iter().map(|u| u.state()).collect();
         let rigid = State { channels: vec![], transforms: vec![glam::Mat4::IDENTITY], beams: vec![] };
         let static_instances: Vec<Vec<_>> = s
             .scenery
@@ -105,6 +121,15 @@ impl Scene {
         animated || video
     }
     fn textures(renderer: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, s: &Session) {
+        let triangles =
+            s.scenery.iter().flat_map(|m| {
+                m.placements.iter().flat_map(move |placement| {
+                    m.mesh.indices.as_chunks::<3>().0.iter().map(move |t| {
+                        t.map(|i| placement.transform_point3(Vec3::from_array(m.mesh.positions[i as usize])))
+                    })
+                })
+            });
+        renderer.set_deck(queue, s.deck, triangles);
         if s.show.items.iter().all(|i| i.clip.is_none()) {
             renderer.set_pictures(device, queue, &s.pictures.pixels);
         } else {
@@ -229,13 +254,13 @@ struct FrameRate {
 
 impl FrameRate {
     fn update(&mut self, now: f64) {
-        if now - self.last > 0.5 || self.last == 0. {
+        if now - self.last > 0.5 || now <= self.last || self.last == 0. {
             *self = Self { start: now, last: now, ..Self::default() };
             return;
         }
         self.last = now;
         self.count += 1;
-        if now - self.start >= 0.5 {
+        if self.fps.is_none() || now - self.start >= 0.5 {
             self.fps = Some(f64::from(self.count) / (now - self.start));
             self.start = now;
             self.count = 0;
@@ -256,17 +281,22 @@ pub struct App {
     closing: bool,
     error: Option<String>,
     search: String,
+    selection: desk::Selection,
     labels: bool,
     #[cfg(test)]
     view_rect: egui::Rect,
     surface: Option<usize>,
     reveal_surface: bool,
+    scene_tab: bool,
     look_at: bool,
     fit_all: bool,
     stage_view: bool,
     issues: bool,
     input: crate::input::panel::Panel,
     frames: FrameRate,
+    refinement: refine::Refinement,
+    animated: bool,
+    fullscreen: Option<bool>,
 }
 
 impl App {
@@ -285,21 +315,26 @@ impl App {
             dialogs: Dialogs::new(Wake::new(move || ctx.request_repaint())),
             error: None,
             search: String::new(),
+            selection: Default::default(),
             labels: false,
             #[cfg(test)]
             view_rect: egui::Rect::NOTHING,
             surface: None,
             reveal_surface: false,
+            scene_tab: false,
             look_at: false,
             fit_all: true,
             stage_view: false,
             issues: false,
             input: Default::default(),
             frames: FrameRate::default(),
+            refinement: Default::default(),
+            animated: false,
+            fullscreen: None,
         }
     }
 
-    fn view(&mut self, ui: &mut Ui, s: &mut Session) {
+    fn view(&mut self, ui: &mut Ui, s: &mut Session, playing: bool) {
         let size = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         #[cfg(test)]
@@ -346,10 +381,12 @@ impl App {
         {
             self.orbit = crate::link::orbit(pose, s.floor);
         }
-        if response.dragged() || (response.hovered() && ui.input(|i| i.smooth_scroll_delta.y != 0.)) {
+        let navigating = desk::navigate(ui, &response, &mut self.orbit, |eye, ray| {
+            self.scene.as_ref()?.pick_surface(s, eye, ray).map(|(_, d)| d)
+        });
+        if navigating {
             s.show.flight = None;
         }
-        self.orbit.interact(ui, &response, size);
         s.show.current = Some(crate::show::pose(&self.orbit));
         let scene = self.scene.as_mut().unwrap();
         if self.texture.as_ref().is_none_or(|(t, _)| t.color.width() != w || t.color.height() != h) {
@@ -378,26 +415,43 @@ impl App {
             ui.ctx().request_repaint();
         }
         let cam = self.orbit.camera();
-        let animated = scene.render(&mut self.renderer, device, &self.rs.queue, target, cam, s);
+        let drift = settings.haze > 0. && settings.wisps > 0. && settings.speed > 0.;
+        let moving = navigating || playing || self.animated || s.input.running();
+        let pass = self.refinement.plan(ui.ctx(), s, [w, h], moving, drift);
+        // A camera move or an instantaneous look change invalidates only
+        // subpixel history. Keep Studio's volumetrics and shadow passes
+        // identical from the first centred sample to the settled frame.
+        self.renderer.effects.counts[2] = if settings.mode == Mode::Studio { 1. } else { 0. };
+        self.renderer.effects.counts[3] = 0.5;
+        self.renderer.jitter = glam::Vec2::ZERO;
+        if let refine::Pass::Sample(i) = pass {
+            export::sample_offset(&mut self.renderer, i, export::Quality::Offline.samples());
+        }
+        let animated =
+            pass != refine::Pass::Cached && scene.render(&mut self.renderer, device, &self.rs.queue, target, cam, s);
+        self.animated = animated;
+        if matches!(pass, refine::Pass::Sample(_)) && !animated {
+            self.refinement.finish(ui.ctx(), device, &self.rs.queue, target);
+        }
         if animated {
             ui.ctx().request_repaint();
         }
 
         let painter = ui.painter_at(rect);
-        if settings.speed > 0. && settings.haze > 0. && settings.wisps > 0. && settings.mode != Mode::Focus
-            || animated
-            || s.input.running()
-        {
+        // Count actual viewport renders, including navigation. The cached
+        // image keeps the last reading without forcing a continuous redraw.
+        if pass != refine::Pass::Cached {
             self.frames.update(self.renderer.seconds);
-        } else {
-            self.frames = FrameRate::default();
         }
         painter.image(*id, rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)), Color32::WHITE);
-        if let Some(fps) = self.frames.fps {
+        if self.fullscreen.is_some() {
+            return;
+        }
+        {
             painter.text(
                 rect.right_bottom() - egui::vec2(12., 14.),
                 egui::Align2::RIGHT_BOTTOM,
-                format!("{fps:.0} fps"),
+                self.frames.fps.map_or_else(|| "– fps".into(), |fps| format!("{fps:.0} fps")),
                 egui::FontId::monospace(11.),
                 MUTED,
             );
@@ -424,8 +478,8 @@ impl App {
                 radius = mouse.distance(point);
                 nearest = Some(i);
             }
-            if self.labels || s.selected == Some(i) {
-                let color = if s.selected == Some(i) {
+            if self.labels || self.selection.contains(u.uuid) {
+                let color = if self.selection.contains(u.uuid) {
                     ACCENT
                 } else if u.device.is_none() {
                     Color32::LIGHT_RED
@@ -448,32 +502,38 @@ impl App {
         {
             let delta = (mouse - rect.center()) * (2. * (cam.fov * 0.5).to_radians().tan() / size.y);
             let dir = (forward + delta.x * right - delta.y * up).normalize();
-            let mut best = f32::INFINITY;
-            for (i, (model, item)) in scene.scenery.iter().zip(&s.scenery).enumerate() {
-                for &transform in &item.placements {
-                    if let Some(distance) = model.hit_distance(transform, cam.eye, dir)
-                        && distance < best
-                    {
-                        best = distance;
-                        self.surface = Some(i);
-                        self.reveal_surface = true;
-                    }
-                }
+            if let Some((i, _)) = scene.pick_surface(s, cam.eye, dir) {
+                self.surface = Some(i);
+                self.reveal_surface = true;
             }
             ui.ctx().request_repaint();
         } else if let Some(i) = nearest {
             if response.clicked() {
                 s.selected = Some(i);
+                self.selection.single(s);
+                self.scene_tab = false;
             }
             response.on_hover_text(format!("{}  {}  ·  {}", s.units[i].fid, s.units[i].name, s.units[i].address()));
         }
         painter.text(
             rect.left_bottom() + egui::vec2(14., -14.),
             egui::Align2::LEFT_BOTTOM,
-            "Orbit  ·  Right-drag to pan  ·  Scroll to zoom  ·  Shift-click material",
+            "Drag to orbit  ·  Two fingers to pan  ·  Pinch to zoom  ·  Shift-click material",
             egui::FontId::proportional(12.),
             MUTED,
         );
+    }
+
+    fn toggle_fullscreen(&mut self, ui: &Ui) {
+        let enabled = match self.fullscreen.take() {
+            Some(previous) => previous,
+            None => {
+                self.fullscreen = Some(ui.input(|i| i.viewport().fullscreen.unwrap_or(false)));
+                true
+            }
+        };
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+        ui.ctx().request_repaint();
     }
 
     fn discard(&mut self, path: Option<std::path::PathBuf>) {
@@ -491,7 +551,8 @@ impl App {
     fn show(&mut self, ui: &mut Ui) {
         let session = self.session.clone();
         let mut s = session.lock().unwrap();
-        if s.tick() {
+        let playing = s.tick();
+        if playing {
             ui.ctx().request_repaint();
         }
         if !self.closing && s.show.dirty && ui.input(|i| i.viewport().close_requested()) {
@@ -531,6 +592,20 @@ impl App {
                 _ => (),
             }
         }
+        if !self.dialogs.is_open() && !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx()) {
+            let toggle = ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::F11)
+                    || (self.fullscreen.is_some() && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            });
+            if toggle {
+                self.toggle_fullscreen(ui);
+            }
+        }
+        if !self.dialogs.is_open() && desk::clear_selection(ui, &mut s.selected, &mut self.surface) {
+            self.reveal_surface = false;
+            self.look_at = false;
+        }
+        self.selection.sync(&s);
         self.stage_view |= std::mem::take(&mut s.stage_requested);
         if std::mem::take(&mut s.focus_requested) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -541,6 +616,20 @@ impl App {
             s.input.sync(&mut s.units);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
+        if self.fullscreen.is_some() {
+            egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, s, playing));
+            if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| p.y < 54.)) {
+                egui::Area::new(egui::Id::unique("exit_fullscreen")).anchor(egui::Align2::RIGHT_TOP, [-14., 12.]).show(
+                    ui.ctx(),
+                    |ui| {
+                        if ui.button("Exit full screen · Esc").clicked() {
+                            self.toggle_fullscreen(ui);
+                        }
+                    },
+                );
+            }
+            return;
+        }
         egui::Panel::top("tools")
             .exact_size(54.)
             .frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(16, 0)))
@@ -548,7 +637,7 @@ impl App {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(if s.show.dirty { "BeamCraft *" } else { "BeamCraft" }).strong().size(18.));
                     ui.separator();
-                    self.rehearsal.file(ui, &mut self.dialogs);
+                    self.rehearsal.file(ui, &mut self.dialogs, s);
                     if ui.button("Open…").clicked()
                         || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O))
                     {
@@ -563,17 +652,34 @@ impl App {
                     if ui.add_enabled(s.selected.is_some(), egui::Button::new("Frame selected")).clicked() {
                         self.look_at = true;
                     }
+                    if ui.button("Full screen").on_hover_text("3D only · F11 to toggle · Esc to leave").clicked() {
+                        self.toggle_fullscreen(ui);
+                    }
                     ui.checkbox(&mut self.labels, "Fixture IDs");
                     self.input.button(ui, &s.input);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        egui::ComboBox::from_label("Render")
+                        let mode_button = egui::ComboBox::from_id_salt("render_mode")
                             .width(100.)
                             .selected_text(format!("{:?}", s.preview.mode))
                             .show_ui(ui, |ui| {
                                 for mode in [Mode::Focus, Mode::Live, Mode::Studio] {
-                                    ui.selectable_value(&mut s.preview.mode, mode, format!("{mode:?}"));
+                                    ui.selectable_value(&mut s.preview.mode, mode, format!("{mode:?}")).on_hover_text(
+                                        match mode {
+                                            Mode::Focus => "Check beam direction and focus.",
+                                            Mode::Live => "Interactive lighting preview for editing.",
+                                            Mode::Studio => {
+                                                "Full lighting while navigating. Refines to four samples when still."
+                                            }
+                                        },
+                                    );
                                 }
-                            });
+                            })
+                            .response
+                            .on_hover_text(
+                                "Preview quality · Focus for aiming, Live for editing, Studio for automatic refinement",
+                            );
+                        mode_button
+                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Preview quality"));
                         if !s.warnings.is_empty()
                             && ui
                                 .button(
@@ -592,6 +698,18 @@ impl App {
                 });
             });
         self.input.show(ui.ctx(), s);
+        if s.video.running() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            let status = s.video.status();
+            egui::Panel::top("export_progress").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("MP4 export  ·  {} / {} frames", status["frames"], status["total"]));
+                    if status["state"] == "running" && ui.small_button("Cancel export").clicked() {
+                        s.video.cancel();
+                    }
+                });
+            });
+        }
         if !self.rehearsal.message.is_empty() {
             egui::Panel::top("saved").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -618,8 +736,8 @@ impl App {
             }
         });
         egui::Panel::left("rig")
-            .default_size(225.)
-            .min_size(180.)
+            .default_size(282.)
+            .min_size(224.)
             .frame(egui::Frame::NONE.fill(PANEL).inner_margin(14))
             .show(ui, |ui| {
                 if let Some(rev) = s.linked {
@@ -650,36 +768,8 @@ impl App {
                         .hint_text("Filter by name, ID, patch")
                         .desired_width(f32::INFINITY),
                 );
-                let query = self.search.trim().to_lowercase();
-                let mut pick = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (i, u) in s.units.iter().enumerate() {
-                        let name = format!("{}   {}", u.fid, u.name);
-                        if !query.is_empty()
-                            && !format!("{} {} {}", name, u.layer, u.address()).to_lowercase().contains(&query)
-                        {
-                            continue;
-                        }
-                        let active = Some(i) == s.selected;
-                        ui.push_id(i, |ui| {
-                            let color = if active {
-                                ACCENT
-                            } else if u.device.is_none() {
-                                Color32::LIGHT_RED
-                            } else {
-                                Color32::WHITE
-                            };
-                            let b = egui::Button::new(RichText::new(name).color(color)).frame(active).truncate();
-                            if ui.add_sized([ui.available_width(), 25.], b).clicked() {
-                                pick = Some(i);
-                            }
-                            ui.label(RichText::new(u.address()).monospace().color(MUTED).size(11.));
-                            ui.separator();
-                        });
-                    }
-                });
-                if pick.is_some() {
-                    s.selected = pick;
+                if desk::fixtures(ui, s, &self.search, &mut self.selection) {
+                    self.scene_tab = false;
                 }
             });
         let prior = s.preview;
@@ -689,27 +779,42 @@ impl App {
             .min_size(280.)
             .frame(egui::Frame::NONE.fill(PANEL).inner_margin(15))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    fixturecraft::ui::exposure(ui, &mut s.preview);
-                    fixturecraft::ui::room_light(ui, &mut s.preview);
-                    if s.preview.mode != Mode::Focus {
-                        ui.collapsing("Atmosphere", |ui| atmosphere(ui, &mut s.preview));
-                        fixturecraft::ui::surfaces(ui, &mut s.preview);
-                    } else {
-                        ui.checkbox(&mut s.preview.shadows, "Shadows");
+                if self.reveal_surface {
+                    self.scene_tab = true;
+                }
+                self.scene_tab = desk::tabs(ui, usize::from(self.scene_tab), &["Fixture", "Scene"]) == 1;
+                egui::ScrollArea::vertical().id_salt(self.scene_tab).auto_shrink([false, false]).show(ui, |ui| {
+                    if self.scene_tab {
+                        fixturecraft::ui::exposure(ui, &mut s.preview);
+                        fixturecraft::ui::room_light(ui, &mut s.preview);
+                        if s.preview.mode != Mode::Focus {
+                            ui.collapsing("Atmosphere", |ui| atmosphere(ui, &mut s.preview));
+                            fixturecraft::ui::surfaces(ui, &mut s.preview);
+                        } else {
+                            ui.checkbox(&mut s.preview.shadows, "Shadows");
+                        }
+                        ui.separator();
+                        crate::material::controls(
+                            ui,
+                            &mut s.scenery,
+                            &mut self.surface,
+                            std::mem::take(&mut self.reveal_surface),
+                        );
+                        return;
                     }
-                    ui.separator();
-                    crate::material::controls(
-                        ui,
-                        &mut s.scenery,
-                        &mut self.surface,
-                        std::mem::take(&mut self.reveal_surface),
-                    );
+                    if self.selection.multiple() {
+                        self.selection.edit(ui, s, &mut self.error);
+                        return;
+                    }
                     if let Some(i) = s.selected {
                         let u = &mut s.units[i];
                         ui.label(RichText::new(&u.layer).color(MUTED));
                         ui.label(RichText::new(format!("{}   {}", u.fid, u.name)).size(20.).strong());
                         ui.label(RichText::new(u.address()).monospace().color(ACCENT));
+                        if let Some(zoom) = u.manual_zoom {
+                            ui.weak(format!("Manual zoom · {}°", zoom.beam))
+                                .on_hover_text("Set on the fixture in StageCraft");
+                        }
                         if u.hidden {
                             ui.colored_label(ACCENT, "Hidden in StageCraft");
                         }
@@ -728,35 +833,33 @@ impl App {
                                 }
                             }
                             ui.label(format!("{}  ·  {}", live.file.fixture.name, live.mode));
-                            ui.add_enabled_ui(false, |ui| channel_controls(ui, live, &mut self.error));
+                            ui.push_id((u.uuid.to_string(), "live"), |ui| {
+                                ui.add_enabled_ui(false, |ui| {
+                                    desk::controls(ui, &mut [(u.uuid, live)], &mut self.error)
+                                })
+                            });
                         } else if let Some(d) = &mut u.device {
-                            let mut mode = d.mode.clone();
-                            if d.file.fixture.modes.len() > 1 {
-                                egui::ComboBox::from_label("DMX mode")
-                                    .width((ui.available_width() - 86.).max(80.))
-                                    .truncate()
-                                    .selected_text(&mode)
-                                    .show_ui(ui, |ui| {
-                                        for m in &d.file.fixture.modes {
-                                            ui.selectable_value(&mut mode, m.name.clone(), &m.name);
-                                        }
-                                    });
-                            } else {
-                                ui.label(format!("{}  ·  {}", d.file.fixture.name, d.mode));
-                            }
+                            ui.label(&d.file.fixture.name);
+                            let mode = desk::mode_picker(ui, d, false);
                             ui.separator();
                             let before = d.frame.clone();
-                            ui.push_id(u.uuid.to_string(), |ui| channel_controls(ui, d, &mut self.error));
+                            ui.push_id(u.uuid.to_string(), |ui| {
+                                desk::controls(ui, &mut [(u.uuid, d)], &mut self.error)
+                            });
                             if before != d.frame {
                                 s.show.dirty = true;
                                 s.show.looks.cancel();
                             }
-                            if mode != d.mode {
+                            if let Some(mode) = mode {
                                 self.error = s.set_mode(i, &mode).err();
                             }
                         }
                     } else {
-                        ui.label("No fixtures in this scene");
+                        ui.weak(if s.units.is_empty() {
+                            "No fixtures in this scene"
+                        } else {
+                            "Select a fixture in the list or in the 3D view."
+                        });
                     }
                 });
             });
@@ -765,7 +868,7 @@ impl App {
                 .surface
                 .and_then(|i| s.scenery.get(i))
                 .is_some_and(|m| material.unwrap_or_default() != m.surface.change);
-        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, s));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, s, playing));
     }
 }
 

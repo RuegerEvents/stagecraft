@@ -16,6 +16,7 @@ pub mod compose;
 pub mod fonts;
 pub mod hlr;
 pub mod labels;
+pub mod loads;
 pub mod preview;
 pub mod prim;
 pub mod render;

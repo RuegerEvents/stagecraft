@@ -27,11 +27,18 @@ pub const FORMAT_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Document {
+    #[serde(default)]
+    pub library: crate::commands::library::Library,
+    /// Named line array configurations shared across the project's designs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub array_presets: BTreeMap<String, crate::array::Array>,
     pub format: u32,
     pub meta: Meta,
     pub layers: OrdMap<Id, Layer>,
     pub tags: OrdMap<Id, Tag>,
     pub objects: OrdMap<Id, Object>,
+    #[serde(default, skip_serializing_if = "Variants::is_empty")]
+    pub variants: Variants,
     /// Drawing sheets (block 7).
     #[serde(default)]
     pub sheets: OrdMap<Id, crate::sheet::Sheet>,
@@ -43,6 +50,9 @@ pub struct Document {
     /// Embedded files by SHA-256 (GDTFs). Bytes are shared between undo versions.
     #[serde(default)]
     pub assets: OrdMap<String, crate::asset::Asset>,
+    /// Imported model sockets by source asset and import transform.
+    #[serde(default, skip_serializing_if = "OrdMap::is_empty")]
+    pub model_sockets: OrdMap<String, P3>,
     /// Fixture types by key (`Manufacturer@Name`), each backed by a GDTF asset.
     #[serde(default)]
     pub fixture_types: OrdMap<String, crate::fixture_type::FixtureType>,
@@ -66,15 +76,19 @@ impl Document {
     /// An empty document with one layer called "Stage" at elevation 0.
     pub fn new() -> Self {
         let mut doc = Self {
+            library: Default::default(),
+            array_presets: Default::default(),
             format: FORMAT_VERSION,
             meta: Meta::default(),
             layers: OrdMap::new(),
             tags: OrdMap::new(),
             objects: OrdMap::new(),
+            variants: Variants::default(),
             sheets: OrdMap::new(),
             label_templates: OrdMap::new(),
             title_blocks: OrdMap::new(),
             assets: OrdMap::new(),
+            model_sockets: OrdMap::new(),
             fixture_types: OrdMap::new(),
             sketches: OrdMap::new(),
             dimensions: OrdMap::new(),
@@ -411,6 +425,9 @@ pub enum ObjectKind {
         gdtf: Option<String>,
         /// DMX mode name of the type; `None` = its first mode.
         mode: Option<String>,
+        /// Mechanical beam angle, independent of the DMX mode and patch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manual_zoom_deg: Option<f64>,
         /// Absolute DMX address of the first break, 1-based (universe 2 address 1 = 513).
         address: Option<u32>,
         /// Addresses of further DMX breaks of the mode, in break order; 0 = unpatched.
@@ -739,4 +756,34 @@ mod tests {
         assert_eq!(parse_address("1.513"), None);
         assert_eq!(parse_address("0.1"), None);
     }
+}
+
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Active objects live only in Document::objects so every view and report sees the same scene.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Variants {
+    pub groups: BTreeMap<String, VariantGroup>,
+    pub combinations: BTreeMap<String, BTreeMap<String, String>>,
+}
+impl Variants {
+    fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.combinations.is_empty()
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct VariantGroup {
+    /// Per-option row structure and linked template revisions. Templates remain shared.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layouts: BTreeMap<String, crate::commands::library::Layout>,
+    pub active: String,
+    pub members: BTreeSet<Id>,
+    /// Removed fixtures whose DMX slots remain unavailable for auto-patching.
+    #[serde(default)]
+    pub reserved: BTreeMap<String, OrdMap<Id, Object>>,
+    /// World transforms of mounted objects when the option was last active.
+    #[serde(default)]
+    pub fallback: BTreeMap<String, OrdMap<Id, Placement>>,
+    /// Inactive snapshots keyed by option name. The active slot stays empty.
+    pub options: BTreeMap<String, OrdMap<Id, Object>>,
 }

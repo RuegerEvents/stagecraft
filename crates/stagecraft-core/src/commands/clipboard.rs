@@ -74,7 +74,7 @@ struct ClipAsset {
 }
 
 /// Asset hashes an object refers to directly.
-fn object_assets(o: &Object) -> Vec<String> {
+pub(super) fn object_assets(o: &Object) -> Vec<String> {
     match &o.kind {
         ObjectKind::Model { parts, .. } => parts.iter().map(|p| p.asset.clone()).collect(),
         ObjectKind::Underlay { source, raster, linework, .. } => {
@@ -116,6 +116,20 @@ fn copy(ctx: &mut Ctx, a: CopyArgs) -> CmdResult {
     for &top in &tops {
         for id in doc.subtree(top) {
             let mut o = doc.objects[&id].clone();
+            // Copying a suspended item alone intentionally drops its host.
+            // Retain a diagnostic, but never let a later variant switch silently
+            // reattach a pasted copy to the original parent.
+            if id == top {
+                o.attrs.remove("missing_mount_local");
+                if let Some(parent) = o.parent
+                    && matches!(
+                        crate::mounts::constraint(doc, id),
+                        Some(crate::mounts::Constraint::Rail { .. } | crate::mounts::Constraint::Fixed)
+                    )
+                {
+                    o.attrs.insert("missing_mount".into(), parent.to_string());
+                }
+            }
             // Copies are free geometry, as with object.duplicate.
             o.sketch = None;
             for t in &o.tags {
@@ -313,4 +327,11 @@ fn paste(ctx: &mut Ctx, a: PasteArgs) -> CmdResult {
     let new_tops: Vec<Id> = clip.tops.iter().map(|t| map[&t.id]).collect();
     let pairs: HashMap<String, Id> = map.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
     Ok(json!({ "ids": new_tops, "map": pairs }))
+}
+
+pub(super) fn capture(ctx: &mut Ctx, ids: Vec<Id>) -> CmdResult {
+    copy(ctx, CopyArgs { ids })
+}
+pub(super) fn insert(ctx: &mut Ctx, clip: Value, offset: P3, layer: Option<String>) -> CmdResult {
+    paste(ctx, PasteArgs { clip, offset, layer })
 }

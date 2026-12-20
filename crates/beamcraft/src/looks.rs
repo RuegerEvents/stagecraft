@@ -16,14 +16,17 @@ pub struct Looks {
     looks: BTreeMap<String, Look>,
     #[serde(skip)]
     fade: Option<Fade>,
+    // Two named cues may intentionally have identical levels.
+    #[serde(skip)]
+    preferred: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Look {
     fixtures: BTreeMap<Uuid, Levels>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Levels {
     mode: String,
     fixture_type: String,
@@ -61,6 +64,7 @@ impl Looks {
             return Err("No fixture levels to store".into());
         }
         self.looks.insert(name.to_owned(), Look { fixtures });
+        self.preferred = Some(name.to_owned());
         Ok(())
     }
 
@@ -68,6 +72,7 @@ impl Looks {
         let duration = Duration::try_from_secs_f32(seconds).map_err(|_| "Invalid fade duration")?;
         let look = self.looks.get(name.trim()).ok_or("Unknown look")?;
         let targets = look.resolve(units)?;
+        self.preferred = Some(name.trim().to_owned());
         if duration.is_zero() {
             let frames = targets.iter().map(|(index, levels)| (*index, levels.frame.clone())).collect();
             apply(units, frames);
@@ -85,12 +90,72 @@ impl Looks {
         Ok(())
     }
 
+    /// Sample absolute timeline positions without advancing a wall-clock fade.
+    pub fn sample(&self, units: &mut [Unit], from: &str, to: &str, fraction: f64) -> Result<(), String> {
+        let a = self.looks.get(from).ok_or("Unknown starting look")?;
+        let b = self.looks.get(to).ok_or("Unknown ending look")?;
+        a.resolve(units)?;
+        let mut frames = Vec::new();
+        for (i, dest) in b.resolve(units)? {
+            let unit = &units[i];
+            let src = a.fixtures.get(&unit.uuid).ok_or("Tracks require matching fixture sets")?;
+            frames.push((i, interpolate(unit.device.as_ref().unwrap(), &src.frame, &dest.frame, fraction)?));
+        }
+        apply(units, frames);
+        Ok(())
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.looks.keys().cloned().collect()
     }
 
+    /// Highlight the destination during a fade and clear it after manual changes.
+    pub fn current(&self, units: &[Unit]) -> Option<&str> {
+        let local: Vec<_> = units.iter().filter_map(|u| Some((u, u.device.as_ref()?))).collect();
+        let preferred = self.preferred.as_ref().and_then(|n| self.looks.get_key_value(n));
+        preferred
+            .into_iter()
+            .chain(self.looks.iter().filter(|(name, _)| Some(*name) != self.preferred.as_ref()))
+            .find_map(|(name, look)| {
+                let matches = if let Some(fade) = &self.fade {
+                    fade.look == *look
+                } else {
+                    !local.is_empty()
+                        && local.len() == look.fixtures.len()
+                        && local.iter().all(|(u, d)| {
+                            look.fixtures.get(&u.uuid).is_some_and(|l| {
+                                l.frame == d.frame
+                                    && l.mode == d.mode
+                                    && l.fixture_type == d.file.fixture.fixture_type_id
+                                    && l.profile_hash == u.profile.as_ref().map(|(hash, _)| *hash)
+                            })
+                        })
+                };
+                matches.then_some(name.as_str())
+            })
+    }
+
+    pub fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
+        let new = new.trim();
+        if new.is_empty() || new.len() > 180 {
+            return Err("Choose a short nonempty name".into());
+        }
+        if self.looks.contains_key(new) {
+            return Err("A look with this name already exists".into());
+        }
+        let look = self.looks.remove(old).ok_or("Unknown look")?;
+        self.looks.insert(new.into(), look);
+        if self.preferred.as_deref() == Some(old) {
+            self.preferred = Some(new.into());
+        }
+        Ok(())
+    }
+
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
         self.looks.remove(name.trim()).ok_or("Unknown look")?;
+        if self.preferred.as_deref() == Some(name.trim()) {
+            self.preferred = None;
+        }
         Ok(())
     }
 
@@ -227,6 +292,21 @@ mod tests {
         looks.recall("Live", &mut rig.units, 0.).unwrap();
         let device = rig.units[0].device.as_ref().unwrap();
         assert_eq!(device.runtime.channels[0].read(&device.breaks()).unwrap(), 0x1234);
+    }
+
+    #[test]
+    fn offline_samples_are_absolute_and_use_fine_channels() {
+        let mut rig = Session::demo();
+        let mut looks = Looks::default();
+        for (name, level) in [("A", 0x00ff), ("B", 0x0200)] {
+            rig.units[0].device.as_mut().unwrap().set(0, level).unwrap();
+            looks.store(name, &rig.units).unwrap();
+        }
+        for (time, expected) in [(0.5, 0x0180), (1., 0x0200), (0., 0xff), (0.5, 0x0180)] {
+            looks.sample(&mut rig.units, "A", "B", time).unwrap();
+            let device = rig.units[0].device.as_ref().unwrap();
+            assert_eq!(device.runtime.channels[0].read(&device.breaks()).unwrap(), expected);
+        }
     }
 
     #[test]

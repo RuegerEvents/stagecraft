@@ -505,3 +505,154 @@ fn underlays_and_notes_on_plan_viewports() {
     let svg_out = std::fs::read_to_string(format!("{dir}/underlay.svg")).unwrap();
     assert!(svg_out.contains("rotate(-30.0000") && svg_out.contains("opacity=\"0.400\""));
 }
+
+#[test]
+fn bound_sheets_draw_saved_designs_without_changing_live_selection() {
+    stagecraft_sheet::install();
+    let mut e = Engine::new();
+    let fixture = id(&run(&mut e, "fixture.create", json!({"position":[0,0,0],"fid":319})));
+    run(&mut e, "variant.create", json!({"group":"Lights","ids":[fixture]}));
+    run(&mut e, "object.delete", json!({"ids":[fixture]}));
+    run(&mut e, "variant.switch", json!({"group":"Lights","name":"A"}));
+    run(&mut e, "variant.save", json!({"name":"Full rig"}));
+    run(&mut e, "variant.switch", json!({"group":"Lights","name":"B"}));
+    let label = id(&run(&mut e, "label.create", json!({"name":"Labels"})));
+    let full = id(&run(&mut e, "sheet.create", json!({"combination":"Full rig"})));
+    let current = id(&run(&mut e, "sheet.create", json!({})));
+    for sheet in [full, current] {
+        run(
+            &mut e,
+            "viewport.create",
+            json!({"sheet":sheet,"view":"plan","scale":50,"position":[100,100],"label_template":label,"crop":[[-3000,-3000],[3000,3000]]}),
+        );
+    }
+    let pages = stagecraft_sheet::pages(e.doc(), &[full, current]);
+    assert_eq!(pages[0].labels[0].fixture, fixture);
+    assert!(pages[1].labels.is_empty());
+    assert!(e.doc().objects.is_empty());
+    let bound = stagecraft_sheet::export_svg(e.doc(), full).unwrap();
+    let pdf = stagecraft_sheet::export_pdf(e.doc(), &[full, current]).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let vp = pages[0].labels[0].viewport;
+    run(&mut e, "label.move", json!({"viewport":vp,"fixture":fixture,"offset":[1,2]}));
+    assert!(e.execute("sheet.update", json!({"sheet":full,"combination":"missing"})).is_err());
+    run(&mut e, "sheet.update", json!({"sheet":full,"combination":""}));
+    assert_ne!(bound, stagecraft_sheet::export_svg(e.doc(), full).unwrap());
+    assert!(stagecraft_sheet::pages(e.doc(), &[full])[0].labels.is_empty());
+    run(&mut e, "sheet.update", json!({"sheet":current,"combination":"Full rig"}));
+    run(&mut e, "variant.rename", json!({"target":"combination","name":"Full rig","new_name":"Premium"}));
+    assert_eq!(e.doc().sheets[&current].combination.as_deref(), Some("Premium"));
+    run(&mut e, "variant.forget", json!({"name":"Premium"}));
+    assert!(e.doc().sheets[&current].combination.is_none());
+}
+
+#[test]
+fn load_overlay_resolves_the_bound_combination_and_flags_missing_masses() {
+    stagecraft_sheet::install();
+    let mut e = Engine::new();
+    let rail = id(&run(&mut e, "truss.create", json!({"start":[-2000,0,4500],"end":[2000,0,4500]})));
+    let lamp = id(&run(&mut e, "fixture.create", json!({"parent":rail,"position":[1000,0,-145],"weight_kg":21})));
+    run(&mut e, "variant.create", json!({"group":"Lights","ids":[rail]}));
+    run(&mut e, "variant.save", json!({"name":"Full"}));
+    run(&mut e, "variant.switch", json!({"group":"Lights","name":"A"}));
+    run(&mut e, "load.set_weight", json!({"ids":[lamp]}));
+    let sheet = id(&run(&mut e, "sheet.create", json!({"name":"Loads","loads":true,"combination":"Full"})));
+    run(
+        &mut e,
+        "viewport.create",
+        json!({"sheet":sheet,"view":"plan","scale":50,"position":[150,150],"crop":[[-4000,-3000],[4000,3000]]}),
+    );
+    fn labels(e: &Engine, sheet: Id) -> Vec<String> {
+        let page = stagecraft_sheet::pages(e.doc(), &[sheet]).pop().unwrap();
+        page.prims
+            .iter()
+            .flat_map(|p| if let Prim::Clip { prims, .. } = p { prims.iter() } else { [].iter() })
+            .filter_map(|p| if let Prim::Text { text, .. } = p { Some(text.clone()) } else { None })
+            .collect()
+    }
+    assert!(labels(&e, sheet).iter().any(|s| s.contains("21.0 kg @ 1.00 m")));
+    run(&mut e, "sheet.update", json!({"sheet":sheet,"combination":""}));
+    assert!(labels(&e, sheet).iter().any(|s| s.contains("? kg")));
+    let loaded = stagecraft_sheet::export_svg(e.doc(), sheet).unwrap();
+    run(&mut e, "sheet.update", json!({"sheet":sheet,"loads":false}));
+    assert!(!labels(&e, sheet).iter().any(|s| s.contains("@ 1.00 m")));
+    assert_ne!(loaded, stagecraft_sheet::export_svg(e.doc(), sheet).unwrap());
+}
+
+#[test]
+fn hidden_fixture_contributes_to_visible_host_without_its_own_callout() {
+    let mut e = Engine::new();
+    let rail = id(&run(&mut e, "truss.create", json!({"start":[0,0,5000],"end":[2000,0,5000],"profile":"F34"})));
+    let lamp = id(&run(&mut e, "fixture.create", json!({"parent":rail,"position":[1000,0,-145],"weight_kg":21})));
+    let labels = |e: &Engine, ids: &[Id]| {
+        stagecraft_sheet::loads::annotations(e.doc(), ids, [[0., 0.], [150., 120.]], |p| {
+            [p[0] / 50. + 40., p[1] / 50. + 60.]
+        })
+        .into_iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let hidden = labels(&e, &[rail]);
+    assert_eq!(hidden.len(), 1);
+    assert!(hidden[0].contains("31.0 kg"), "{hidden:?}");
+    assert_eq!(labels(&e, &[rail, lamp]).len(), 2);
+    run(&mut e, "object.set_style", json!({"ids":[lamp],"hidden":true}));
+    assert_eq!(labels(&e, &[rail, lamp]), hidden);
+}
+
+#[test]
+fn beauty_shot_survives_reopen_without_the_source_and_replaces_in_place() {
+    stagecraft_sheet::install();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("show.stagecraft");
+    let path = dir.path().join("still.png");
+    let mut e = Engine::new();
+    let sheet = id(&run(&mut e, "sheet.create", json!({"title_block":"none"})));
+    let args = json!({"sheet":sheet,"view":"beauty_shot","position":[130,110],"crop":[[0,0],[150,100]],"scale":1,"image_file":path});
+    assert!(e.execute("viewport.create", args.clone()).is_err());
+    let png = stagecraft_sheet::render::encode_png(4, 2, &[255; 32]);
+    std::fs::write(&path, &png).unwrap();
+    let vp = id(&run(&mut e, "viewport.create", args));
+    run(&mut e, "doc.save", json!({"path":file}));
+    std::fs::remove_file(&path).unwrap();
+    let mut e = Engine::new();
+    run(&mut e, "doc.open", json!({"path":file}));
+    let svg = stagecraft_sheet::export_svg(e.doc(), sheet).unwrap();
+    assert!(svg.contains("data:image/png;base64,"));
+    assert!(!svg.contains("1:1"));
+    let page = stagecraft_sheet::pages(e.doc(), &[sheet]).pop().unwrap();
+    let [Prim::Clip { prims, .. }, ..] = &page.prims[page.viewports[0].prims[0]..] else { panic!() };
+    let Prim::Image { min, max, .. } = &prims[0] else { panic!() };
+    assert_eq!([max[0] - min[0], max[1] - min[1]], [150., 75.]);
+    let bytes = stagecraft_sheet::export_pdf(e.doc(), &[sheet]).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert!(
+        pdf.objects.values().any(|o| o.as_stream().is_ok_and(|s| s
+            .dict
+            .get(b"Subtype")
+            .and_then(|v| v.as_name())
+            .ok()
+            == Some(b"Image")))
+    );
+    std::fs::write(&path, stagecraft_sheet::render::encode_png(2, 4, &[120; 32])).unwrap();
+    run(&mut e, "viewport.update", json!({"viewport":vp,"image_file":path}));
+    assert_eq!(e.doc().assets.len(), 1, "replacement releases the old image");
+    assert_ne!(svg, stagecraft_sheet::export_svg(e.doc(), sheet).unwrap());
+    assert_eq!(e.doc().sheets[&sheet].viewport(vp).unwrap().position, [130., 110.]);
+    run(&mut e, "history.undo", json!({}));
+    assert_eq!(svg, stagecraft_sheet::export_svg(e.doc(), sheet).unwrap());
+}
+
+#[test]
+fn optional_zoom_label_is_only_shown_for_manual_lenses() {
+    let mut e = Engine::new();
+    let t = run(&mut e, "gdtf.create", json!({"manufacturer":"Astera","name":"QuikSpot"}));
+    let a = id(&run(&mut e, "fixture.create", json!({"gdtf":t["key"],"manual_zoom_deg":38.5})));
+    let b = id(&run(&mut e, "fixture.create", json!({})));
+    for (id, s) in [(a, "38.5°"), (b, "")] {
+        assert_eq!(stagecraft_sheet::labels::field_value(e.doc(), &e.doc().objects[&id], "zoom"), s);
+    }
+}

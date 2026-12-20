@@ -132,12 +132,13 @@ fn pick_mode(t: &FixtureType, want: Option<&str>, keep: Option<&str>) -> Result<
 
 #[derive(Deserialize, JsonSchema)]
 struct CreateArgs {
+    /// Mechanical beam angle in degrees, within the type's manual zoom range.
+    manual_zoom_deg: Option<f64>,
     #[serde(flatten)]
     common: Common,
     /// mm, relative to the parent or layer. The origin is the hanging point; the
-    /// GDTF body hangs below it.
-    #[serde(default)]
-    position: P3,
+    /// GDTF body hangs below it. Omit to use the host mounting height.
+    position: Option<P3>,
     /// Degrees about x, y, z (Rz · Ry · Rx). A fixture standing on the floor is
     /// turned over: `[180, 0, 0]`.
     #[serde(default)]
@@ -166,6 +167,22 @@ struct CreateArgs {
     battery: Option<bool>,
 }
 
+fn check_zoom(doc: &Document, key: Option<&str>, angle: Option<f64>) -> Result<(), CmdError> {
+    if let Some(value) = angle {
+        let range = key
+            .and_then(|k| doc.fixture_types.get(k))
+            .and_then(|t| t.zoom_range())
+            .ok_or_else(|| CmdError::invalid_args("This fixture type has no manual zoom range"))?;
+        if stagecraft_mvr::optics::ManualZoom::new(value, range).is_none() {
+            return Err(CmdError::invalid_args(format!(
+                "manual_zoom_deg must be between {} and {} degrees",
+                range[0], range[1]
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
     let doc = ctx.doc();
     if let Some(f) = a.fid {
@@ -189,8 +206,10 @@ fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
         Some(f) => format!("Fixture {f}"),
         None => "Fixture".into(),
     };
-    let p = Placement { position: a.position, rotation: a.rotation };
+    let p = Placement { position: a.position.unwrap_or_default(), rotation: a.rotation };
+    check_zoom(doc, gdtf.as_deref(), a.manual_zoom_deg)?;
     let kind = ObjectKind::Fixture {
+        manual_zoom_deg: a.manual_zoom_deg,
         fid: a.fid,
         cid: a.cid,
         gdtf,
@@ -201,11 +220,22 @@ fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
         power_w: a.power_w,
         battery: a.battery,
     };
-    insert(ctx, a.common, &name, p, kind)
+    let result = insert(ctx, a.common, &name, p, kind)?;
+    if a.position.is_none() {
+        let id = super::id_of(&result);
+        let placement = crate::mounts::constrain(ctx.doc(), id, p, false);
+        ctx.doc_mut().objects.get_mut(&id).unwrap().placement = placement;
+    }
+    Ok(result)
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct UpdateArgs {
+    /// Mechanical beam angle in degrees, within the type's manual zoom range.
+    manual_zoom_deg: Option<f64>,
+    /// Apply a type or mode change to the same device in all design options. Default false.
+    #[serde(default)]
+    all_variants: bool,
     id: Id,
     /// New FID; 0 clears it.
     fid: Option<u32>,
@@ -259,16 +289,48 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
         ObjectKind::Fixture { gdtf, .. } => gdtf.clone(),
         _ => None,
     };
+    check_zoom(ctx.doc(), a.gdtf.as_deref().or(current_type.as_deref()), a.manual_zoom_deg)?;
     if a.gdtf.is_some() || a.mode.is_some() {
         let key = a.gdtf.clone().or(current_type);
         apply_type(ctx.doc_mut(), a.id, key.as_deref(), a.mode.as_deref())?;
+        if a.all_variants {
+            let doc = ctx.doc_mut();
+            let ObjectKind::Fixture { gdtf, mode, weight_kg, .. } = &doc.objects[&a.id].kind else { unreachable!() };
+            for g in doc.variants.groups.values_mut() {
+                for objects in g.options.values_mut().chain(g.reserved.values_mut()) {
+                    if let Some(other) = objects.get_mut(&a.id)
+                        && let ObjectKind::Fixture { gdtf: k, mode: m, weight_kg: w, manual_zoom_deg, .. } =
+                            &mut other.kind
+                    {
+                        if k != gdtf {
+                            *manual_zoom_deg = None;
+                        }
+                        k.clone_from(gdtf);
+                        m.clone_from(mode);
+                        *w = *weight_kg;
+                    }
+                }
+            }
+        }
     }
     let o = ctx.doc_mut().objects.get_mut(&a.id).expect("checked");
-    let ObjectKind::Fixture { fid, cid, address: addr, extra_addresses, weight_kg, power_w, battery, .. } =
-        &mut o.kind
+    let ObjectKind::Fixture {
+        fid,
+        cid,
+        address: addr,
+        extra_addresses,
+        weight_kg,
+        power_w,
+        battery,
+        manual_zoom_deg,
+        ..
+    } = &mut o.kind
     else {
         unreachable!()
     };
+    if a.manual_zoom_deg.is_some() {
+        *manual_zoom_deg = a.manual_zoom_deg;
+    }
     if a.power_from_type {
         *power_w = None;
         *battery = None;
@@ -309,6 +371,7 @@ fn fixture_json(doc: &Document, id: Id) -> Value {
         "id": id, "fid": fid, "cid": cid, "gdtf": gdtf, "mode": mode,
         "address": address.map(format_address),
         "addresses": patch::address_text(o),
+        "manual_zoom_deg": patch::manual_zoom(doc,o).map(|z|z.beam),
         "footprint": patch::footprint(doc, o),
         "weight_kg": weight_kg,
         "power": crate::power::of(doc, o),
@@ -328,9 +391,12 @@ fn apply_type(doc: &mut Document, id: Id, key: Option<&str>, mode: Option<&str>)
     };
     let old_weight = patch::fixture_type(doc, &doc.objects[&id]).and_then(|t| t.weight_kg);
     let o = doc.objects.get_mut(&id).expect("checked by caller");
-    let ObjectKind::Fixture { gdtf, mode: m, extra_addresses, weight_kg, .. } = &mut o.kind else {
+    let ObjectKind::Fixture { gdtf, mode: m, extra_addresses, weight_kg, manual_zoom_deg, .. } = &mut o.kind else {
         return Err(CmdError::invalid(format!("{id} is not a fixture")));
     };
+    if gdtf.as_deref() != new_type.as_ref().map(|t| t.key.as_str()) {
+        *manual_zoom_deg = None;
+    }
     let followed_type = weight_kg.is_none() || *weight_kg == old_weight;
     match &new_type {
         Some(t) => {
@@ -471,6 +537,7 @@ pub(crate) fn import_bytes(ctx: &mut Ctx, file_name: &str, bytes: Vec<u8>, key: 
         // What the user said about the type stays: battery, and power the new GDTF
         // does not give.
         t.battery = old.battery;
+        t.manual_zoom_range = old.manual_zoom_range;
         if t.power_w.is_none() {
             t.power_w = old.power_w;
         }
@@ -551,6 +618,7 @@ fn type_json(doc: &Document, t: &FixtureType) -> Value {
         "warnings": t.warnings.len(),
         "placeholder": t.placeholder,
         "battery": t.battery,
+        "manual_zoom_range":t.zoom_range(),
     })
 }
 
@@ -706,6 +774,15 @@ struct RemoveArgs {
 fn remove(ctx: &mut Ctx, a: RemoveArgs) -> CmdResult {
     let doc = ctx.doc();
     library_type(doc, &a.r#type)?;
+    if doc
+        .variants
+        .groups
+        .values()
+        .flat_map(|g| g.options.values().chain(g.reserved.values()))
+        .any(|map| map.values().any(|o| matches!(&o.kind,ObjectKind::Fixture{gdtf:Some(k),..} if *k==a.r#type)))
+    {
+        return Err(CmdError::invalid("fixture type still used in another design alternative"));
+    }
     let users: Vec<Id> = doc
         .objects
         .values()
@@ -859,6 +936,8 @@ fn check(ctx: &mut Ctx, _: NoArgs) -> CmdResult {
 
 #[derive(Deserialize, JsonSchema)]
 struct UpdateTypeArgs {
+    /// For a manual lens, [minimum beam, maximum beam, minimum field, maximum field] in degrees.
+    manual_zoom_range: Option<[f64; 4]>,
     /// Fixture type key from `gdtf.library` (`Manufacturer@Name`).
     key: String,
     /// Connected load, W. Importing a GDTF that gives one replaces it.
@@ -870,10 +949,18 @@ struct UpdateTypeArgs {
 fn update_type(ctx: &mut Ctx, a: UpdateTypeArgs) -> CmdResult {
     let key = library_type(ctx.doc(), &a.key)?.key.clone();
     check_power(a.power_w)?;
-    if a.power_w.is_none() && a.battery.is_none() {
-        return Err(CmdError::invalid_args("give `power_w` or `battery`"));
+    if a.manual_zoom_range.is_some_and(|r| !stagecraft_mvr::optics::ManualZoom::valid_range(r)) {
+        return Err(CmdError::invalid_args(
+            "Expected increasing beam and field angles, field at least as wide as beam",
+        ));
+    }
+    if a.power_w.is_none() && a.battery.is_none() && a.manual_zoom_range.is_none() {
+        return Err(CmdError::invalid_args("give `power_w`, `battery` or `manual_zoom_range`"));
     }
     let t = ctx.doc_mut().fixture_types.get_mut(&key).expect("checked");
+    if let Some(r) = a.manual_zoom_range {
+        t.manual_zoom_range = Some(r);
+    }
     if let Some(w) = a.power_w {
         t.power_w = Some(w);
     }

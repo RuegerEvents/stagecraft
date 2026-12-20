@@ -119,6 +119,8 @@ pub fn bar(s: &Studio) -> MenuBar {
             node(item("ui.beamcraft_stop", t("cmd.ui.beamcraft_stop")).enabled(s.ui.beamcraft.is_some())),
             Node::Separator,
             node(item("app.export_mvr", t("menu.export_mvr"))),
+            node(item("app.export_rentals", t("design.export_rentals"))),
+            node(item("app.export_materials", t("design.export_materials"))),
             node(item("app.export_pdf", t("menu.export_pdf")).enabled(sheets)),
             node(item("app.export_svg", t("menu.export_svg")).enabled(sheets)),
             Node::Separator,
@@ -274,6 +276,8 @@ pub fn run(s: &mut Studio, c: &CommandRef) {
         "app.import_model" => request(s, FileRequest::ImportModel),
         "app.import_underlay" => request(s, FileRequest::ImportUnderlay),
         "app.export_mvr" => request(s, FileRequest::ExportMvr),
+        "app.export_rentals" => request(s, FileRequest::ExportMaterials(true)),
+        "app.export_materials" => request(s, FileRequest::ExportMaterials(false)),
         "app.export_pdf" => request(s, FileRequest::ExportPdf),
         "app.export_svg" => request(s, FileRequest::ExportSvg),
         "app.close" => request(s, FileRequest::Close),
@@ -287,7 +291,7 @@ pub fn run(s: &mut Studio, c: &CommandRef) {
                 s.ui.clipboard = Some(clip);
                 s.ui.pastes = 0;
                 if c.id == "app.cut" {
-                    let _ = s.run("object.delete", json!({ "ids": ids }));
+                    crate::designs::delete(s, ids.clone());
                 }
                 s.ui.info(tf("status.copied", &[("n", &ids.len())]));
             }
@@ -321,7 +325,7 @@ pub fn run(s: &mut Studio, c: &CommandRef) {
         "app.about" => s.ui.info(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))),
         "app.delete" => {
             let ids = s.engine.selection().to_vec();
-            let _ = s.run("object.delete", json!({ "ids": ids }));
+            crate::designs::delete(s, ids);
         }
         "app.select_all" => {
             let ids = crate::canvas::visible_ids(s.engine.doc(), &s.ui);

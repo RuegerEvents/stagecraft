@@ -7,6 +7,7 @@
 //! viewport (`label.move`). Double-click opens the viewport editor. Every change is a
 //! command on release.
 
+pub(crate) mod beauty;
 use egui::epaint::{Mesh, TextShape, Vertex, WHITE_UV};
 use egui::{
     Align2, Color32, Event, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, RichText, Shape, Stroke, Ui, vec2,
@@ -102,6 +103,7 @@ pub struct Live {
 }
 
 pub struct SheetsState {
+    pub(crate) beauty: Option<beauty::Job>,
     /// The sheet shown; `None` = the first one.
     pub current: Option<Id>,
     /// The selected viewport.
@@ -182,6 +184,7 @@ fn prepare(prims: &[Prim]) -> Vec<Prep> {
 impl Default for SheetsState {
     fn default() -> Self {
         Self {
+            beauty: None,
             current: None,
             viewport: None,
             cam: PaperCam::default(),
@@ -742,13 +745,16 @@ fn finish_drag(s: &mut Studio, page: &Composed, d: SheetDrag, to: P2) {
         SheetDrag::Resize { viewport, corner, from } => {
             let Some(h) = page.viewports.iter().find(|h| h.id == viewport) else { return };
             let doc = s.engine.doc();
-            let Some(vp) = doc.sheet_of_viewport(viewport).and_then(|sh| sh.viewport(viewport)).cloned() else {
+            let Some(sheet) = doc.sheet_of_viewport(viewport) else { return };
+            let design = sheet.design(doc);
+            let Some(vp) = sheet.viewport(viewport).cloned() else {
                 return;
             };
             if matches!(vp.view, ViewKind::FixtureList) || (to[0] - from[0]).abs() + (to[1] - from[1]).abs() < 0.2 {
                 return;
             }
-            let Some(m) = stagecraft_sheet::compose::plan_mapping(doc, &vp, stagecraft_sheet::default_source()) else {
+            let Some(m) = stagecraft_sheet::compose::plan_mapping(&design, &vp, stagecraft_sheet::default_source())
+            else {
                 return;
             };
             let (a, b) = dragged_rect(&SheetDrag::Resize { viewport, corner, from }, h.min, h.max, to);
@@ -830,12 +836,17 @@ pub fn list_panel(ui: &mut Ui, s: &mut Studio) {
                     ("sheets.view.side", "left"),
                     ("sheets.view.section", "section_y"),
                     ("sheets.view.rendered", "rendered"),
+                    ("sheets.beauty.add", "beauty_shot"),
                     ("sheets.view.list", "fixture_list"),
                 ] {
                     let b = ui.button(t(key));
                     widgets::name(&b, egui::Role::Button, format!("Add viewport {view}"));
                     if b.clicked() {
-                        add_viewport(s, &doc, cur, view);
+                        if view == "beauty_shot" {
+                            s.ui.file_request = Some(crate::state::FileRequest::BeautyShot(cur, None));
+                        } else {
+                            add_viewport(s, &doc, cur, view);
+                        }
                         ui.close();
                     }
                 }
@@ -858,7 +869,7 @@ pub fn list_panel(ui: &mut Ui, s: &mut Studio) {
         listview::cell(ui, cells[0], &vp.name, ink, false);
         listview::cell_dim(ui, cells[1], t(view_key(&vp.view)), ink, on, false);
         let scale = match vp.view {
-            ViewKind::FixtureList | ViewKind::Rendered { .. } => "–".to_owned(),
+            ViewKind::BeautyShot | ViewKind::FixtureList | ViewKind::Rendered { .. } => "–".to_owned(),
             _ => format!("1:{}", vp.scale),
         };
         listview::cell_dim(ui, cells[2], &scale, ink, on, true);
@@ -882,6 +893,7 @@ fn view_key(v: &ViewKind) -> &'static str {
         ViewKind::Elevation { side: Side::Left } => "sheets.view.side",
         ViewKind::Elevation { side: Side::Right } => "sheets.view.side_right",
         ViewKind::Section { .. } => "sheets.view.section",
+        ViewKind::BeautyShot => "sheets.view.beauty",
         ViewKind::Rendered { .. } => "sheets.view.rendered",
         ViewKind::FixtureList => "sheets.view.list",
     }
@@ -949,13 +961,15 @@ fn viewport_window(ctx: &egui::Context, s: &mut Studio) {
         s.ui.sheets.editor = false;
         return;
     };
-    let mut open = true;
-    egui::Window::new(tf("sheets.viewport_title", &[("name", &vp.name)]))
-        .id(egui::Id::unique("viewport_editor"))
-        .open(&mut open)
-        .resizable(false)
-        .default_width(320.0)
-        .show(ctx, |ui| viewport_fields(ui, s, &doc, &vp, "win"));
+    let open = crate::dialog_ui::floating(
+        ctx,
+        "viewport_editor",
+        &tf("sheets.viewport_title", &[("name", &vp.name)]),
+        "sheet",
+        "Viewport",
+        360.,
+        |ui| viewport_fields(ui, s, &doc, &vp, "win"),
+    );
     if !open {
         s.ui.sheets.editor = false;
     }
@@ -1031,6 +1045,7 @@ fn view_label(v: &ViewKind) -> String {
         },
         ViewKind::Section { .. } => t("sheets.view.section").into(),
         ViewKind::PlanFrom3d { .. } => t("sheets.view.plan_3d").into(),
+        ViewKind::BeautyShot => t("sheets.view.beauty").into(),
         ViewKind::Rendered { .. } => t("sheets.view.rendered").into(),
         ViewKind::FixtureList => t("sheets.view.list").into(),
     }
@@ -1040,12 +1055,17 @@ fn view_label(v: &ViewKind) -> String {
 /// crop's centre. `viewport.update` rescales a crop itself; a fitted viewport first gets
 /// the crop it fits to, so its frame stays too (rendered views keep a fixed frame anyway).
 pub fn set_scale(s: &mut Studio, vp: &Viewport, scale: f64) {
+    let current = s.engine.doc();
+    let design = current.sheet_of_viewport(vp.id).map(|sh| sh.design(current));
     let mut args = json!({ "viewport": vp.id, "scale": scale });
     if vp.crop.is_none()
         && !matches!(vp.view, ViewKind::Rendered { .. } | ViewKind::FixtureList)
         && vp.scale > 0.0
-        && let Some([lo, hi]) =
-            stagecraft_sheet::compose::effective_crop(s.engine.doc(), vp, stagecraft_sheet::default_source())
+        && let Some([lo, hi]) = stagecraft_sheet::compose::effective_crop(
+            design.as_deref().unwrap_or(current),
+            vp,
+            stagecraft_sheet::default_source(),
+        )
     {
         let f = scale / vp.scale;
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
@@ -1129,7 +1149,7 @@ fn viewport_fields(ui: &mut Ui, s: &mut Studio, doc: &Document, vp: &Viewport, s
             ui.end_row();
         }
 
-        if vp.view != ViewKind::FixtureList {
+        if !matches!(vp.view, ViewKind::FixtureList | ViewKind::BeautyShot) {
             crate::widgets::prop_label(ui, t("sheets.scale"));
             let r = crate::widgets::combo_w(ui.available_width() - 8.0, ("vp_scale", salt))
                 .selected_text(format!("1:{}", vp.scale))
@@ -1188,7 +1208,7 @@ fn viewport_fields(ui: &mut Ui, s: &mut Studio, doc: &Document, vp: &Viewport, s
             up(s, json!({ "show_title": title }));
         }
         ui.end_row();
-        if vp.view != ViewKind::FixtureList {
+        if !matches!(vp.view, ViewKind::FixtureList | ViewKind::BeautyShot) {
             let mut bar = vp.scale_bar;
             crate::widgets::prop_label(ui, t("sheets.scale_bar"));
             if ui.checkbox(&mut bar, "").accessible_name("Viewport scale bar").changed() {
@@ -1214,7 +1234,15 @@ fn viewport_fields(ui: &mut Ui, s: &mut Studio, doc: &Document, vp: &Viewport, s
         }
     });
 
-    if !doc.tags.is_empty() {
+    if vp.view == ViewKind::BeautyShot {
+        if button(ui, t("sheets.beauty.replace"), "Replace beauty shot").clicked()
+            && let Some(sh) = doc.sheet_of_viewport(vp.id)
+        {
+            s.ui.file_request = Some(crate::state::FileRequest::BeautyShot(sh.id, Some(vp.id)));
+        }
+        ui.weak(t("sheets.beauty.embedded"));
+    }
+    if vp.view != ViewKind::BeautyShot && !doc.tags.is_empty() {
         ui.add_space(4.0);
         crate::widgets::section(ui, t("sheets.shown_tags"));
         ui.horizontal_wrapped(|ui| {
@@ -1253,7 +1281,7 @@ fn viewport_fields(ui: &mut Ui, s: &mut Studio, doc: &Document, vp: &Viewport, s
             }
         });
     }
-    if doc.layers.len() > 1 {
+    if vp.view != ViewKind::BeautyShot && doc.layers.len() > 1 {
         crate::widgets::section(ui, t("sheets.shown_layers"));
         ui.horizontal_wrapped(|ui| {
             for l in doc.layers_sorted() {
@@ -1345,6 +1373,24 @@ fn sheet_fields(ui: &mut Ui, s: &mut Studio, doc: &Document, id: Id) {
         let _ = s.run("sheet.update", a);
     };
     egui::Grid::new("sheet_grid").num_columns(2).spacing([6.0, 3.0]).show(ui, |ui| {
+        if !doc.variants.combinations.is_empty() || sh.combination.is_some() {
+            crate::widgets::prop_label(ui, t("sheet.combination"));
+            let current = t("sheet.current_design");
+            let r = crate::widgets::combo_w(ui.available_width() - 8., ("sheet_combination", id))
+                .selected_text(sh.combination.as_deref().unwrap_or(current))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(sh.combination.is_none(), current).clicked() {
+                        up(s, json!({"combination":""}));
+                    }
+                    for name in doc.variants.combinations.keys() {
+                        if ui.selectable_label(sh.combination.as_ref() == Some(name), name).clicked() {
+                            up(s, json!({"combination":name}));
+                        }
+                    }
+                });
+            widgets::name(&r.response, egui::Role::ComboBox, "Sheet combination");
+            ui.end_row();
+        }
         crate::widgets::prop_label(ui, t("inspector.name"));
         if let Some(v) = edit_field(ui, egui::Id::unique(("sheet_name", id)), &sh.name, f32::INFINITY, "Sheet name") {
             up(s, json!({ "name": v }));
@@ -1400,6 +1446,12 @@ fn sheet_fields(ui: &mut Ui, s: &mut Studio, doc: &Document, id: Id) {
             }
         });
         widgets::name(&r.response, egui::Role::ComboBox, "Sheet title block");
+        ui.end_row();
+        crate::widgets::prop_label(ui, t("sheets.loads"));
+        let mut loads = sh.loads;
+        if ui.checkbox(&mut loads, "").accessible_name("Sheet load labels").on_hover_text(t("toggle.loads")).changed() {
+            up(s, json!({"loads":loads}));
+        }
         ui.end_row();
         crate::widgets::prop_label(ui, t("sheets.legend"));
         let mut legend = sh.show_legend;
@@ -1516,8 +1568,8 @@ pub fn sheet_text_rows(ui: &mut Ui, s: &mut Studio, who: &str) {
     ui.end_row();
 }
 
-const FIELDS: [&str; 12] =
-    ["fid", "cid", "address", "mode", "gel", "circuit", "focus", "note", "name", "type", "weight", "footprint"];
+const FIELDS: [&str; 13] =
+    ["fid", "cid", "address", "mode", "gel", "circuit", "focus", "note", "name", "type", "weight", "footprint", "zoom"];
 
 fn label_templates(ui: &mut Ui, s: &mut Studio, doc: &Document) {
     crate::widgets::rule(ui);

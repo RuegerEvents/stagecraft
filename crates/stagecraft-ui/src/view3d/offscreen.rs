@@ -71,9 +71,13 @@ impl Offscreen {
     pub fn render_sheets(&mut self, doc: &Document, sheets: &[Id]) {
         for sid in sheets {
             let Some(sheet) = doc.sheets.get(sid) else { continue };
+            if !sheet.viewports.iter().any(|vp| matches!(vp.view, ViewKind::Rendered { .. })) {
+                continue;
+            }
+            let design = sheet.design(doc);
             for vp in &sheet.viewports {
                 if let ViewKind::Rendered { .. } = vp.view
-                    && let Some(img) = self.render(doc, vp)
+                    && let Some(img) = self.render(&design, vp)
                 {
                     stagecraft_sheet::set_raster(vp.id, img);
                 }
@@ -168,5 +172,7 @@ fn install_render(f: impl Fn(&Document, &Viewport) -> Option<ImageData> + Send +
         let vp = Viewport { id: PREVIEW_3D, ..vp.clone() };
         f(doc, &vp)
     };
-    stagecraft_core::file::install_preview_maker(Arc::new(stagecraft_sheet::preview::Maker::with_render(Arc::new(render))));
+    stagecraft_core::file::install_preview_maker(Arc::new(stagecraft_sheet::preview::Maker::with_render(Arc::new(
+        render,
+    ))));
 }

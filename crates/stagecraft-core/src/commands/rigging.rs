@@ -14,6 +14,7 @@ use crate::geom::{local_for_world, world};
 use crate::model::{Id, ObjectKind, P3, Placement};
 
 pub(super) fn register(r: &mut Registry) {
+    r.add("load.set_weight", Kind::Edit, "Set or clear the mass of models or fixtures", set_weight);
     r.add("truss.node", Kind::Edit, "Create a truss corner or junction (2-, 3-, 4-way, 90° or 45°)", node);
     r.add(
         "truss.run",
@@ -184,8 +185,13 @@ fn run(ctx: &mut Ctx, a: RunArgs) -> CmdResult {
     let (layer, tags) = (common.layer.clone(), common.tags.clone());
     let p = Placement { position: origin.to_array(), ..Default::default() };
     let run_id = id_of(&insert(ctx, common, "Truss run", p, ObjectKind::TrussRun { profile: prof.name.clone() })?);
-    let child =
-        |name: String| Common { name: Some(name), layer: layer.clone(), tags: tags.clone(), parent: Some(run_id) };
+    let child = |name: String| Common {
+        inherit_variant: true,
+        name: Some(name),
+        layer: layer.clone(),
+        tags: tags.clone(),
+        parent: Some(run_id),
+    };
     let plan_angle = |v: DVec3| v.y.atan2(v.x).to_degrees();
     let mut nodes = Vec::new();
     for i in (0..n).filter(|&i| is_node(i)) {
@@ -356,4 +362,38 @@ mod tests {
         assert_eq!(split_length(3200.0, &stock), vec![3000.0, 200.0]);
         assert_eq!(split_length(400.0, &stock), vec![400.0]);
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SetWeight {
+    /// Selected fixtures and 3D models. Arrays have separate component masses.
+    ids: Vec<Id>,
+    /// Kilograms per item. Omit to mark the weight as unknown.
+    weight_kg: Option<f64>,
+}
+fn set_weight(ctx: &mut Ctx, a: SetWeight) -> CmdResult {
+    ensure_exists(ctx.doc(), &a.ids)?;
+    super::annotate::ensure_unlocked(ctx.doc(), &a.ids)?;
+    if a.ids.is_empty() || a.weight_kg.is_some_and(|m| !m.is_finite() || m < 0.) {
+        return Err(CmdError::invalid_args("select objects and enter a non-negative mass in kg"));
+    }
+    for id in &a.ids {
+        let o = &ctx.doc().objects[id];
+        if !matches!(o.kind, ObjectKind::Model { .. } | ObjectKind::Fixture { .. })
+            || o.attrs.contains_key("array.spec")
+        {
+            return Err(CmdError::invalid_args("expected fixtures or models, use array.update for arrays"));
+        }
+    }
+    for id in &a.ids {
+        let o = ctx.doc_mut().objects.get_mut(id).unwrap();
+        if let ObjectKind::Fixture { weight_kg, .. } = &mut o.kind {
+            *weight_kg = a.weight_kg;
+        } else if let Some(m) = a.weight_kg {
+            o.attrs.insert("weight_kg".into(), m.to_string());
+        } else {
+            o.attrs.remove("weight_kg");
+        }
+    }
+    Ok(json!({"ids":a.ids}))
 }

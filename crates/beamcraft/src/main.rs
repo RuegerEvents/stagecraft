@@ -1,5 +1,6 @@
 //! BeamCraft native MVR viewer.
 mod demo;
+mod encoder;
 mod input;
 mod link;
 mod looks;
@@ -12,6 +13,7 @@ mod show;
 mod show_tools;
 mod stage;
 mod ui;
+mod video;
 use fixturecraft::ui::setup;
 use rig::Session;
 use std::path::Path;
@@ -19,6 +21,28 @@ use std::sync::{Arc, Mutex};
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "--sheet") {
+        args.next();
+        let file = args.next().ok_or("Expected a .beamcraft project")?;
+        let mut scene = Session::load_project(Path::new(&file))?;
+        let Some(request) = args.next() else {
+            println!(
+                "{}",
+                serde_json::json!({"looks":scene.show.looks.names(),"cameras":scene.show.cameras.keys().collect::<Vec<_>>()})
+            );
+            return Ok(());
+        };
+        let request: serde_json::Value =
+            serde_json::from_str(request.to_str().ok_or("Expected JSON")?).map_err(|e| e.to_string())?;
+        for (field, cmd) in [("look", "look_recall"), ("camera", "camera_recall")] {
+            if let Some(name) = request[field].as_str() {
+                scene.show_command(cmd, &serde_json::json!({"name":name,"seconds":0}))?;
+            }
+        }
+        let result = scene.show_command("render_png", &request)?;
+        println!("{result}");
+        return Ok(());
+    }
     let linked = args.peek().is_some_and(|s| s == "--stagecraft-link");
     let mut session = if linked {
         args.next();
@@ -44,6 +68,7 @@ fn main() -> Result<(), String> {
 
             Some("--help" | "-h") => {
                 println!("beamcraft [--optics | file.mvr | file.beamcraft] [mcp | --mcp-window]");
+                println!("beamcraft --sheet file.beamcraft [JSON render_png request with optional look and camera]");
                 return Ok(());
             }
             _ => session.open(Path::new(&arg))?,

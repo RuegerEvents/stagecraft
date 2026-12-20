@@ -9,9 +9,9 @@ use serde_json::json;
 
 use crate::app::Studio;
 use crate::command_meta::{Group, META};
+use crate::dialog_ui::floating;
 use crate::i18n::{t, tf};
 use crate::onboarding::TutorialOffer;
-use crate::settings::{escape, floating};
 use crate::state::{ThemePref, ToolColumns};
 use crate::theme;
 use crate::widgets::{self, button};
@@ -26,7 +26,7 @@ pub fn show(ctx: &egui::Context, s: &mut Studio) {
         return;
     }
     let open = floating(ctx, "app_settings", t("prefs.title"), "settings-2", "Settings", 380.0, |ui| body(ui, s));
-    if !open || (escape(ctx) && !s.ui.palette.open) {
+    if !open {
         s.ui.app_settings = false;
     }
 }
@@ -134,20 +134,18 @@ pub fn show_shortcuts(ctx: &egui::Context, s: &mut Studio) {
     }
     let open = floating(ctx, "shortcuts", t("shortcuts.title"), "terminal", "Keyboard Shortcuts", 360.0, |ui| {
         let c = theme::of(ui);
-        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-            for (group, rows) in shortcut_list() {
-                widgets::section(ui, group.title());
-                egui::Grid::new(("shortcuts", group.key())).num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
-                    for (title, key) in rows {
-                        ui.label(RichText::new(title).color(c.text));
-                        ui.label(RichText::new(key).font(theme::body()).color(c.text2));
-                        ui.end_row();
-                    }
-                });
-            }
-        });
+        for (group, rows) in shortcut_list() {
+            widgets::section(ui, group.title());
+            egui::Grid::new(("shortcuts", group.key())).num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
+                for (title, key) in rows {
+                    ui.label(RichText::new(title).color(c.text));
+                    ui.label(RichText::new(key).font(theme::body()).color(c.text2));
+                    ui.end_row();
+                }
+            });
+        }
     });
-    if !open || (escape(ctx) && !s.ui.palette.open) {
+    if !open {
         s.ui.shortcuts_window = false;
     }
 }

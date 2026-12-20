@@ -4,9 +4,6 @@ use super::{Batch, DEPTH, Light, Mode, mesh_layout};
 use glam::{Mat4, Vec4};
 use wgpu::*;
 
-const SIZE: u32 = 512;
-const LAYERS: usize = 24;
-
 struct Layer {
     view: TextureView,
     uniform: Buffer,
@@ -24,6 +21,7 @@ pub(super) struct Maps {
     last_scene: Vec<(Buffer, usize)>,
     last_poses: Vec<[f32; 16]>,
     bounds: Vec<Vec4>,
+    retained: std::collections::BTreeSet<(usize, usize)>,
 }
 
 fn projection(light: &Light) -> Mat4 {
@@ -46,10 +44,10 @@ fn projection(light: &Light) -> Mat4 {
 }
 
 impl Maps {
-    pub fn new(device: &Device) -> Self {
+    pub fn new(device: &Device, capacity: usize, size: u32) -> Self {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("spotlight shadows"),
-            size: Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: LAYERS as u32 },
+            size: Extent3d { width: size, height: size, depth_or_array_layers: capacity as u32 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
@@ -100,7 +98,7 @@ impl Maps {
             }),
         });
         let layout = pipeline.get_bind_group_layout(0);
-        let layers = (0..LAYERS)
+        let layers = (0..capacity)
             .map(|i| {
                 let view = texture.create_view(&TextureViewDescriptor {
                     dimension: Some(TextureViewDimension::D2),
@@ -122,7 +120,20 @@ impl Maps {
                 Layer { view, uniform, group, projection: None, owner: 0, casters: vec![] }
             })
             .collect();
-        Self { view, sampler, pipeline, layers, last_scene: vec![], last_poses: vec![], bounds: vec![] }
+        Self {
+            view,
+            sampler,
+            pipeline,
+            layers,
+            last_scene: vec![],
+            last_poses: vec![],
+            bounds: vec![],
+            retained: Default::default(),
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.layers.len()
     }
 
     pub fn render(&mut self, encoder: &mut CommandEncoder, queue: &Queue, mode: Mode, draw: ShadowDraw<'_>) {
@@ -155,22 +166,11 @@ impl Maps {
         if replaced {
             self.last_scene = models;
         }
-        let limit = if mode == Mode::Studio { LAYERS } else { 8 };
-        let mut order: Vec<_> = (0..lights.len()).collect();
-        if order.len() > limit {
-            let power = |i: usize| {
-                if owners[i] == usize::MAX {
-                    return f32::INFINITY;
-                }
-                lights[i].intensity
-                    * lights[i].optics[0]
-                    * Vec4::from_array(lights[i].color_mask).truncate().max_element()
-            };
-            order.select_nth_unstable_by(limit, |&a, &b| power(b).total_cmp(&power(a)).then(a.cmp(&b)));
-            order.truncate(limit);
-            // Preserve layer assignment while dimmers change the power ranking.
-            order.sort_unstable();
+        if replaced {
+            self.retained.clear();
         }
+        let limit = if mode == Mode::Studio { self.capacity() } else { 8 };
+        let order = select(lights, owners, limit, &mut self.retained);
         // An inactive layer may miss intervening changes to the scenery.
         if moved {
             for layer in &mut self.layers[order.len()..] {
@@ -264,4 +264,55 @@ pub(super) struct ShadowDraw<'a> {
     pub transforms: &'a Buffer,
     pub lights: &'a mut [Light],
     pub owners: &'a [usize],
+}
+
+// Keep near-tied lights on the same side of the cutoff while dimmers move.
+// Owners stay stable when another fixture blacks out and its beams disappear.
+fn select(
+    lights: &[Light],
+    owners: &[usize],
+    limit: usize,
+    retained: &mut std::collections::BTreeSet<(usize, usize)>,
+) -> Vec<usize> {
+    let mut order: Vec<_> = (0..lights.len()).collect();
+    let mut start = 0;
+    let ids: Vec<_> = owners
+        .iter()
+        .enumerate()
+        .map(|(i, &owner)| {
+            if i == 0 || owner != owners[i - 1] {
+                start = i;
+            }
+            (owner, i - start)
+        })
+        .collect();
+    if order.len() > limit {
+        let rank: Vec<_> = lights
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                if owners[i] == usize::MAX {
+                    return f32::INFINITY;
+                }
+                let power = l.intensity * l.optics[0] * Vec4::from_array(l.color_mask).truncate().max_element();
+                if retained.contains(&ids[i]) { power * 1.25 } else { power }
+            })
+            .collect();
+        order.select_nth_unstable_by(limit, |&a, &b| rank[b].total_cmp(&rank[a]).then(a.cmp(&b)));
+        order.truncate(limit);
+        order.sort_unstable();
+    }
+    retained.clear();
+    retained.extend(order.iter().map(|&i| ids[i]));
+    order
+}
+
+#[test]
+fn retain_near_ties_but_admit_stronger_lights_and_projectors() {
+    use bytemuck::Zeroable;
+    let mut history = Default::default();
+    let lamp = |intensity| Light { intensity, optics: [1.; 4], color_mask: [1.; 4], ..Light::zeroed() };
+    for (power, expected) in [(0.8, 0), (1.01, 0), (1.3, 1)] {
+        assert_eq!(select(&[lamp(1.), lamp(power), lamp(0.)], &[7, 9, usize::MAX], 2, &mut history), [expected, 2]);
+    }
 }

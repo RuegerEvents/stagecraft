@@ -262,6 +262,25 @@ fn open_palette(h: &mut Harness<'static, Studio>) {
     assert!(h.state().ui.palette.open);
 }
 
+#[test]
+fn closing_the_palette_keeps_the_editor_below_open() {
+    let mut h = harness(Engine::new());
+    run(&mut h, "ui.project_settings", json!({"open":true}));
+    open_palette(&mut h);
+    h.get_by_label("Close command palette").click();
+    h.run_steps(6);
+    assert!(!h.state().ui.palette.open);
+    assert!(h.state().ui.project_settings);
+    run(&mut h, "ui.app_settings", json!({"open":true}));
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    assert!(!h.state().ui.app_settings);
+    assert!(h.state().ui.project_settings);
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    assert!(!h.state().ui.project_settings);
+}
+
 fn type_query(h: &mut Harness<'static, Studio>, text: &str) {
     h.get_by_label("Search commands").type_text(text);
     h.run();
@@ -1241,4 +1260,74 @@ fn a_dragged_viewport_shows_live_and_stays_after_the_drop() {
     h.run();
     let crop = h.state().engine.doc().sheets[&l102].viewport(vp.id).unwrap().crop.unwrap();
     assert!((crop[1][0] - crop[0][0] - (20400.0 - 3000.0)).abs() < 50.0, "30 mm less at 1:100: {crop:?}");
+}
+
+#[test]
+#[ignore = "set STAGECRAFT_BEAMCRAFT and BEAMCRAFT_SHOW to test the installed renderer"]
+fn beauty_shot_from_saved_show() {
+    let path = std::path::PathBuf::from(std::env::var_os("BEAMCRAFT_SHOW").unwrap());
+    let mut h = harness(Engine::new());
+    h.state_mut().dialogs.set_override(Some(Box::new(move |_| craft_dialogs::Answer::Paths(vec![path.clone()]))));
+    run(&mut h, "ui.set_view", json!({"view":"sheets"}));
+    h.get_by_label("Create sheet").click();
+    h.run();
+    h.get_by_label("Add viewport").click();
+    h.run();
+    h.get_by_label("Add viewport beauty_shot").click();
+    h.run_steps(3);
+    h.state_mut().file_dialogs();
+    h.state_mut().dialogs.show_pending::<eframe::Frame>(None);
+    h.state_mut().file_dialogs();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while h.query_by_label("Place on sheet").is_none() {
+        assert!(std::time::Instant::now() < deadline, "no catalog");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        h.step();
+    }
+    h.run_steps(3);
+    if let Ok(look) = std::env::var("BEAMCRAFT_LOOK") {
+        h.get_by_role_and_label(egui::Role::ComboBox, "Look").click();
+        h.run_steps(4);
+        h.get_by_label(&look).click();
+        h.run_steps(4);
+    }
+    h.get_by_label("Place on sheet").click();
+    while h.state().ui.sheets.viewport.is_none() {
+        assert!(std::time::Instant::now() < deadline, "no render");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.step();
+    }
+    h.run_steps(4);
+    h.get_by_label("Replace beauty shot");
+    let doc = h.state().engine.doc();
+    let vp = &doc.sheets.values().next().unwrap().viewports[0];
+    assert_eq!(vp.view, stagecraft_core::sheet::ViewKind::BeautyShot);
+    if let Ok(look) = std::env::var("BEAMCRAFT_LOOK") {
+        assert_eq!(vp.name, look);
+    }
+    assert!(doc.assets.contains_key(vp.shot_asset.as_ref().unwrap()));
+}
+
+#[test]
+fn manual_zoom_slider_edits_mixed_fixtures_in_one_undo() {
+    let mut engine = Engine::new();
+    let ty = engine.execute("gdtf.create", json!({"manufacturer":"Astera","name":"QuikSpot"})).unwrap();
+    let ids: Vec<_> = [13., 26.]
+        .into_iter()
+        .map(|angle| id(&engine.execute("fixture.create", json!({"gdtf":ty["key"],"manual_zoom_deg":angle})).unwrap()))
+        .collect();
+    engine.execute("selection.set", json!({"ids":ids})).unwrap();
+    let mut h = harness(engine);
+    let angles = |s: &Studio| {
+        ids.iter()
+            .map(|id| stagecraft_core::patch::manual_zoom(s.engine.doc(), &s.engine.doc().objects[id]).unwrap().beam)
+            .collect::<Vec<_>>()
+    };
+    let slider = h.get_by_role_and_label(egui::Role::Slider, "Inspector Manual zoom").rect();
+    drag(&mut h, slider.left_center() + vec2(4., 0.), slider.right_center() - vec2(2., 0.));
+    assert_eq!(angles(h.state()), vec![60., 60.]);
+    run(&mut h, "history.undo", json!({}));
+    assert_eq!(angles(h.state()), vec![13., 26.]);
+    run(&mut h, "selection.set", json!({"ids":[ids[0]]}));
+    h.get_by_role_and_label(egui::Role::Slider, "Inspector Manual zoom");
 }

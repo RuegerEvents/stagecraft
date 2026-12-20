@@ -79,13 +79,14 @@ fn replace(current: &mut Session, mut next: Session) -> Session {
         }
         next.input.sync(&mut next.units);
     }
-    next.selected = next.units.iter().position(|u| Some(u.uuid) == selection).or(next.selected);
+    next.selected = selection.and_then(|id| next.units.iter().position(|u| u.uuid == id).or(next.selected));
     let finishes: HashMap<_, _> = current.scenery.iter().map(|s| (&s.surface.key, s.surface.change)).collect();
     for model in &mut next.scenery {
         if let Some(edit) = finishes.get(&model.surface.key) {
             model.surface.change = *edit;
         }
     }
+    next.video = std::mem::take(&mut current.video);
     next.show = std::mem::take(&mut current.show);
     next.show.looks.cancel();
     next.show.attachments.retain(|id, _| next.units.iter().any(|u| u.uuid == *id && u.profile.is_none()));
@@ -194,6 +195,27 @@ mod tests {
             hidden: vec![],
             warnings: vec![],
             camera: None,
+        }
+    }
+
+    #[test]
+    fn lens_changes_reach_render_and_inspection_without_changing_levels() {
+        let mut current = Session::demo();
+        let id = current.units[0].uuid;
+        current.selected = Some(0);
+        current.units[0].device.as_mut().unwrap().set(2, 180).unwrap();
+        let initial = current.units[0].state().unwrap().beams[0].clone();
+        for (beam, field) in [(13., 20.), (60., 75.)] {
+            let mut file = demo::scene().mvr;
+            let zoom = stagecraft_mvr::optics::ManualZoom::new(beam, [13., 60., 20., 75.]).unwrap();
+            file.scene.set_manual_zooms(&[(id, zoom)].into_iter().collect());
+            let next = prepare(header(2), &stagecraft_mvr::write_mvr(&file).unwrap()).unwrap();
+            replace(&mut current, next);
+            let actual = current.units[current.selected.unwrap()].state().unwrap().beams[0].clone();
+            assert_eq!((actual.angle_deg, actual.field_deg), (beam as f32, field as f32));
+            assert_eq!((actual.intensity, actual.flux_lm), (initial.intensity, initial.flux_lm));
+            let out = current.execute("fixture_inspect", &serde_json::json!({})).unwrap();
+            assert_eq!(out["beams"][0]["angle_deg"], beam);
         }
     }
 

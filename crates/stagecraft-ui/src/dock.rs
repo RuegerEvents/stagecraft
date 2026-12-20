@@ -27,11 +27,12 @@ use crate::state::{PanelKind, ThemePref, View};
 /// Everything a panel can be. A new panel is a variant here, a label and a body;
 /// [`Workspace::reconcile`] puts panels an old saved layout does not know where the
 /// default layout has them (hidden ones stay hidden).
-pub const PANELS: [PanelKind; 10] = [
+pub const PANELS: [PanelKind; 11] = [
     PanelKind::Canvas,
     PanelKind::Tools,
     PanelKind::Layers,
     PanelKind::Tags,
+    PanelKind::Variants,
     PanelKind::Sheets,
     PanelKind::Library,
     PanelKind::Share,
@@ -40,7 +41,7 @@ pub const PANELS: [PanelKind; 10] = [
     PanelKind::Tutorial,
 ];
 
-pub const LEFT_WIDTH: f32 = 204.0;
+pub const LEFT_WIDTH: f32 = 244.0;
 const RIGHT_WIDTH: f32 = 300.0;
 const TABLE_HEIGHT: f32 = 210.0;
 
@@ -49,19 +50,18 @@ fn dock_column(side: DockEdge, width: f32, groups: Vec<Group<PanelKind>>) -> Nod
 }
 
 /// The arrangement of a new user and of View > Reset Layout, as in CADCraft: the tool
-/// palette on the left; on the right the browsers (Layers, Tags, Sheets as tabs, Library
-/// and GDTF Share in a group below them) above the Inspector, the tutorial above both when shown; the table
+/// palette above the library on the left, the browsers and inspector on the right and the table
 /// under the canvas.
 pub fn default_layout() -> Layout<PanelKind> {
     use PanelKind::*;
-    let left = dock_column(DockEdge::Start, LEFT_WIDTH, vec![Group::new(vec![Tools], 0)]);
+    let left =
+        dock_column(DockEdge::Start, LEFT_WIDTH, vec![Group::new(vec![Tools], 0), Group::new(vec![Library, Share], 0)]);
     let right = dock_column(
         DockEdge::End,
         RIGHT_WIDTH,
         vec![
             Group::new(vec![Tutorial], 0),
-            Group::new(vec![Layers, Tags, Sheets], 0),
-            Group::new(vec![Library, Share], 0),
+            Group::new(vec![Layers, Tags, Variants, Sheets], 0),
             Group::new(vec![Inspector], 0),
         ],
     );
@@ -152,6 +152,7 @@ pub fn label(p: PanelKind) -> &'static str {
         PanelKind::Canvas => "panel.canvas",
         PanelKind::Layers => "panel.layers",
         PanelKind::Tags => "panel.tags",
+        PanelKind::Variants => "design.variants",
         PanelKind::Sheets => "panel.sheets",
         PanelKind::Library => "panel.library",
         PanelKind::Share => "panel.share",
@@ -167,6 +168,7 @@ fn icon(p: PanelKind) -> &'static str {
     match p {
         PanelKind::Layers => "layers",
         PanelKind::Tags => "tags",
+        PanelKind::Variants => "list",
         PanelKind::Sheets => "sheet",
         PanelKind::Library => "library",
         PanelKind::Share => "cloud-download",
@@ -236,7 +238,7 @@ impl PanelSpecs<PanelKind> for Specs {
 
 fn limits(panel: PanelKind) -> SizeLimits {
     let min = match panel {
-        PanelKind::Inspector | PanelKind::Layers | PanelKind::Library => egui::vec2(220.0, 80.0),
+        PanelKind::Inspector | PanelKind::Layers | PanelKind::Variants | PanelKind::Library => egui::vec2(220.0, 80.0),
         PanelKind::Tools => egui::vec2(crate::toolsets::width_for(1), 120.0),
         PanelKind::Table => egui::vec2(320.0, 100.0),
         _ => egui::vec2(160.0, 60.0),
@@ -246,9 +248,11 @@ fn limits(panel: PanelKind) -> SizeLimits {
 
 fn dock_heights(panel: PanelKind) -> Option<DockHeights> {
     match panel {
-        PanelKind::Layers | PanelKind::Tags | PanelKind::Sheets => Some(DockHeights::new(190.0).compact(120.0)),
-        // Below the browsers: lower, so the Inspector keeps its room.
-        PanelKind::Library | PanelKind::Share => Some(DockHeights::new(150.0).compact(90.0)),
+        PanelKind::Layers | PanelKind::Tags | PanelKind::Variants | PanelKind::Sheets => {
+            Some(DockHeights::new(190.0).compact(120.0))
+        }
+        // Leave the remaining left column to the scrollable library.
+        PanelKind::Tools => Some(DockHeights::new(315.0).compact(200.0)),
         PanelKind::Tutorial => Some(DockHeights::new(230.0).compact(150.0)),
         _ => None,
     }
@@ -324,8 +328,11 @@ impl DockPanels<PanelKind> for Bodies<'_> {
             PanelKind::Tools => crate::toolsets::show(ui, s),
             PanelKind::Layers => scroll(ui, s, crate::panels::layers),
             PanelKind::Tags => scroll(ui, s, crate::panels::tags),
+            PanelKind::Variants => scroll(ui, s, crate::designs::variants),
             PanelKind::Sheets => scroll(ui, s, crate::sheets::list_panel),
-            PanelKind::Library => scroll(ui, s, crate::library::show),
+            PanelKind::Library => {
+                egui::Frame::new().inner_margin(6.).show(ui, |ui| crate::library::show(ui, s));
+            }
             PanelKind::Share => scroll(ui, s, crate::library::share_panel),
             PanelKind::Inspector if s.ui.view == View::Sheets => scroll(ui, s, crate::sheets::inspector),
             PanelKind::Inspector => scroll(ui, s, crate::inspector::show),
@@ -457,6 +464,8 @@ pub struct Prefs {
 #[serde(default)]
 pub struct FilesPrefs {
     pub recent: Vec<std::path::PathBuf>,
+    /// Project and most recent successful PDF destination folder, newest first.
+    pub pdf_folders: Vec<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 /// The tool palette: buttons per row.
@@ -482,14 +491,50 @@ pub struct Appearance {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedLayout {
+    #[serde(with = "workspace_value")]
     pub workspace: Option<Workspace<PanelKind>>,
+}
+
+// Dock nodes are externally tagged enums. Merging their TOML keys can leave
+// both Split and Tabs at the same path. Store the entire tree as one scalar.
+mod workspace_value {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<Workspace<PanelKind>>, s: S) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(ws) => s.serialize_str(&serde_json::to_string(ws).map_err(serde::ser::Error::custom)?),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Workspace<PanelKind>>, D::Error> {
+        let raw = serde_json::Value::deserialize(d)?;
+        let parsed = match raw {
+            serde_json::Value::String(text) => serde_json::from_str(&text),
+            serde_json::Value::Null => return Ok(None),
+            tree => serde_json::from_value(tree),
+        };
+        // Reject the whole malformed tree before section repair can turn it
+        // into a valid but canvas-only workspace. Keep other preferences.
+        Ok(Some(parsed.ok().filter(|w: &Workspace<PanelKind>| w.validate().is_ok()).unwrap_or_else(default_workspace)))
+    }
 }
 
 impl craft_settings::Settings for Prefs {
     const APP_ID: &'static str = "stagecraft";
     /// 2: the panel layout is craft-behavior's dock model (craft-libs after the framework
     /// merge); a layout saved by version 1 cannot be read and gives way to the default.
-    const SCHEMA_VERSION: u32 = 2;
+    /// 3: atomically persist the dock tree. The reader also accepts version 2 tables.
+    const SCHEMA_VERSION: u32 = 3;
+
+    fn merge_rule(path: &[&str]) -> craft_settings::MergeRule {
+        if path == ["layout", "workspace"] {
+            craft_settings::MergeRule::Whole
+        } else {
+            craft_settings::MergeRule::ByKey
+        }
+    }
 
     fn migrate(from: u32, doc: &mut craft_settings::DocumentMut) -> Result<(), craft_settings::MigrateError> {
         if from == 1
@@ -535,7 +580,10 @@ mod tests {
             palette: PalettePrefs { recent: vec!["patch.auto".into(), "ui.set_view {\"view\":\"3d\"}".into()] },
             tool_palette: ToolPalettePrefs { columns: crate::state::ToolColumns::Two },
             onboarding: crate::onboarding::OnboardingPrefs { tutorial: crate::onboarding::TutorialOffer::Never },
-            files: FilesPrefs { recent: vec!["/shows/hall.stagecraft".into()] },
+            files: FilesPrefs {
+                recent: vec!["/shows/hall.stagecraft".into()],
+                pdf_folders: vec![("/shows/hall.stagecraft".into(), "/shows/Pläne".into())],
+            },
         };
         let dir = tempfile::tempdir().unwrap();
         {
@@ -548,6 +596,23 @@ mod tests {
         assert_eq!(store.get(), &prefs);
         let back = load(store.get().layout.workspace.clone());
         assert_eq!(Some(&back), prefs.layout.workspace.as_ref());
+    }
+
+    #[test]
+    fn mixed_node_layout_recovers_and_stays_valid_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file,"schema_version = 2\n[appearance]\ntheme = 'dark'\n[layout.workspace]\nversion = 4\nhidden = []\n[layout.workspace.layout]\nfloating = []\n[layout.workspace.layout.root.Split]\n[layout.workspace.layout.root.Tabs]\npanels = ['canvas']\nactive = 0\n").unwrap();
+        let (mut prefs, report) = craft_settings::SettingsStore::<Prefs>::open_at(dir.path());
+        assert!(report.section_errors.is_empty(), "{report:?}");
+        assert_eq!(prefs.get().layout.workspace.as_ref(), Some(&default_workspace()));
+        assert_eq!(prefs.get().appearance.theme, ThemePref::Dark);
+        prefs.flush().unwrap();
+        drop(prefs);
+        assert!(!std::fs::read_to_string(file).unwrap().contains("[layout.workspace"));
+        let (prefs, report) = craft_settings::SettingsStore::<Prefs>::open_at(dir.path());
+        assert!(!report.has_problems(), "{report:?}");
+        assert_eq!(prefs.get().layout.workspace.as_ref(), Some(&default_workspace()));
     }
 
     #[test]

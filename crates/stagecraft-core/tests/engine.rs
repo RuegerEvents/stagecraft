@@ -543,8 +543,16 @@ fn notes_move_and_turn_with_their_leader_end_kept() {
 #[test]
 fn doors_go_into_walls_by_distance_or_nearest_point() {
     let mut e = Engine::new();
-    let w = id(&run(&mut e, "wall.create", json!({ "path": [[0, 0], [6000, 0], [6000, 4000]], "height": 4000, "thickness": 300 })));
-    let r = run(&mut e, "wall.add_opening", json!({ "id": w, "near": [1500, 900], "width": 2000, "door": { "leaves": 2, "swing": "left" } }));
+    let w = id(&run(
+        &mut e,
+        "wall.create",
+        json!({ "path": [[0, 0], [6000, 0], [6000, 4000]], "height": 4000, "thickness": 300 }),
+    ));
+    let r = run(
+        &mut e,
+        "wall.add_opening",
+        json!({ "id": w, "near": [1500, 900], "width": 2000, "door": { "leaves": 2, "swing": "left" } }),
+    );
     assert_eq!(r["index"], 0);
     assert_eq!(r["span"], json!([500.0, 2500.0]));
     let r = run(&mut e, "wall.add_opening", json!({ "id": w, "at": 8000, "width": 1200, "height": 1000, "sill": 900 }));
@@ -554,7 +562,11 @@ fn doors_go_into_walls_by_distance_or_nearest_point() {
     assert!(err.message.contains("overlaps opening 0"), "{err}");
     let err = e.execute("wall.add_opening", json!({ "id": w, "at": 5900, "width": 900 })).unwrap_err();
     assert!(err.message.contains("one straight stretch"), "{err}");
-    run(&mut e, "wall.update_opening", json!({ "id": w, "index": 0, "width": 1000, "door": { "leaves": 1, "hinge": "end", "swing": "right" } }));
+    run(
+        &mut e,
+        "wall.update_opening",
+        json!({ "id": w, "index": 0, "width": 1000, "door": { "leaves": 1, "hinge": "end", "swing": "right" } }),
+    );
     let ObjectKind::Wall { openings, .. } = &e.doc().objects[&w].kind else { panic!() };
     assert_eq!(openings[0].width, 1000.0);
     assert_eq!(openings[0].door.unwrap().leaves, 1);
@@ -565,4 +577,206 @@ fn doors_go_into_walls_by_distance_or_nearest_point() {
     run(&mut e, "history.undo", json!({}));
     let ObjectKind::Wall { openings, .. } = &e.doc().objects[&w].kind else { panic!() };
     assert_eq!(openings.len(), 2);
+}
+
+#[test]
+fn variant_meeting() {
+    let mut e = Engine::new();
+    let (rig, a, b) = rig(&mut e);
+    let pa = id(&run(&mut e, "fixture.create", json!({"position":[10,20,30]})));
+    run(&mut e, "variant.create", json!({"group":"Light","ids":[rig]}));
+    run(&mut e, "object.move", json!({"ids":[rig],"delta":[0,100,0]}));
+    run(&mut e, "fixture.update", json!({"id":a,"address":"2.001"}));
+    run(&mut e, "object.delete", json!({"ids":[a],"reserve_patch":true}));
+    assert!(stagecraft_core::patch::used(e.doc(), &Default::default()).contains(&(513, 513)));
+    run(&mut e, "variant.create", json!({"group":"PA","ids":[pa]}));
+    run(&mut e, "object.move", json!({"ids":[pa],"delta":[100,0,0]}));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"A"}));
+    assert_eq!(world_pos(&e, b)[1], 2000.);
+    assert_eq!(stagecraft_core::patch::addresses(&e.doc().objects[&a])[0], Some(513));
+    run(&mut e, "variant.save", json!({"name":"Customer"}));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"B"}));
+    assert!(!e.doc().objects.contains_key(&a));
+    assert_eq!(world_pos(&e, b)[1], 2100.);
+    run(&mut e, "variant.switch", json!({"group":"PA","name":"A"}));
+    assert_eq!(world_pos(&e, pa)[0], 10.);
+    let restored: stagecraft_core::Document = serde_json::from_slice(&serde_json::to_vec(e.doc()).unwrap()).unwrap();
+    assert_eq!(&restored, e.doc());
+    run(&mut e, "variant.apply", json!({"name":"Customer"}));
+    assert_eq!(world_pos(&e, pa)[0], 110.);
+    assert_eq!(world_pos(&e, b)[1], 2000.);
+}
+
+#[test]
+fn variant_missing_mount_tracks_world_and_returns() {
+    let mut e = Engine::new();
+    let (truss, _, _) = rig(&mut e);
+    run(&mut e, "variant.create", json!({"group":"Light","ids":[truss]}));
+    run(&mut e, "object.delete", json!({"ids":[truss],"children":"delete"}));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"A"}));
+    let pa = id(&run(&mut e, "fixture.create", json!({"parent":truss,"position":[100,500,0]})));
+    let position = world_pos(&e, pa);
+    run(&mut e, "variant.create", json!({"group":"PA","ids":[pa]}));
+    let result = run(&mut e, "variant.switch", json!({"group":"Light","name":"B"}));
+    assert_eq!(result["missing_mounts"], json!([pa]));
+    assert_eq!(world_pos(&e, pa), position);
+    run(&mut e, "variant.switch", json!({"group":"PA","name":"A"}));
+    assert_eq!(world_pos(&e, pa), position);
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"A"}));
+    assert_eq!(e.doc().objects[&pa].parent, Some(truss));
+    assert_eq!(world_pos(&e, pa), position);
+}
+
+#[test]
+fn variant_reserved_conflict_is_reported_only_for_live_fixture_and_cleared_on_share() {
+    let mut e = Engine::new();
+    let (truss, a, _) = rig(&mut e);
+    run(&mut e, "variant.create", json!({"group":"Light","ids":[truss]}));
+    run(&mut e, "fixture.update", json!({"id":a,"address":"1.050"}));
+    run(&mut e, "object.delete", json!({"ids":[a],"reserve_patch":true}));
+    let other = id(&run(&mut e, "fixture.create", json!({"address":"1.050"})));
+    let check = run(&mut e, "patch.check", json!({}));
+    assert_eq!(check["conflicts"].as_array().unwrap().len(), 1);
+    assert_eq!(check["conflicts"][0]["id"], json!(other));
+    run(&mut e, "object.delete", json!({"ids":[other]}));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"A"}));
+    run(&mut e, "variant.assign", json!({"group":"","ids":[a]}));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"B"}));
+    assert!(e.doc().objects.contains_key(&a));
+    assert!(stagecraft_core::patch::reserved(e.doc()).next().is_none());
+    assert!(stagecraft_core::patch::conflicts(e.doc()).is_empty());
+}
+
+#[test]
+fn variant_parent_cannot_take_or_delete_an_independent_group() {
+    let mut e = Engine::new();
+    let (truss, pa, _) = rig(&mut e);
+    run(&mut e, "variant.create", json!({"group":"PA","ids":[pa]}));
+    run(&mut e, "variant.create", json!({"group":"Light","ids":[truss]}));
+    run(&mut e, "variant.assign", json!({"group":"Light","ids":[truss]}));
+    let position = world_pos(&e, pa);
+    run(&mut e, "object.delete", json!({"ids":[truss],"children":"delete"}));
+    assert_eq!(world_pos(&e, pa), position);
+    assert!(e.doc().objects[&pa].attrs.contains_key("missing_mount"));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"A"}));
+    assert_eq!(e.doc().objects[&pa].parent, Some(truss));
+    run(&mut e, "variant.assign", json!({"group":"","ids":[truss]}));
+    assert!(e.doc().variants.groups["PA"].members.contains(&pa));
+}
+
+#[test]
+fn rename_variants_preserves_references_and_rejects_collisions() {
+    let mut e = Engine::new();
+    run(&mut e, "variant.create", json!({"group":"Light"}));
+    run(&mut e, "variant.save", json!({"name":"Full"}));
+    run(&mut e, "variant.rename", json!({"target":"group","name":"Light","new_name":"Rig"}));
+    run(&mut e, "variant.rename", json!({"target":"option","group":"Rig","name":"B","new_name":"Portal"}));
+    run(&mut e, "variant.rename", json!({"target":"combination","name":"Full","new_name":"Tour"}));
+    assert_eq!(e.doc().variants.combinations["Tour"]["Rig"], "Portal");
+    assert!(
+        e.execute("variant.rename", json!({"target":"option","group":"Rig","name":"Portal","new_name":"A"})).is_err()
+    );
+    assert!(e.execute("variant.update", json!({"name":"Tour","group":"Rig","option":"Unknown"})).is_err());
+    assert_eq!(e.doc().variants.combinations["Tour"]["Rig"], "Portal");
+    run(&mut e, "variant.update", json!({"name":"Tour","group":"Rig","option":"A"}));
+    assert_eq!(e.doc().variants.groups["Rig"].active, "A");
+    run(&mut e, "variant.forget", json!({"name":"Tour"}));
+    run(&mut e, "history.undo", json!({}));
+    assert_eq!(e.doc().variants.combinations["Tour"]["Rig"], "A");
+}
+
+#[test]
+fn variant_delete_redirects_combinations_and_preserves_active_scene() {
+    let mut e = Engine::new();
+    let (truss, _, _) = rig(&mut e);
+    run(&mut e, "variant.create", json!({"group":"Light","ids":[truss]}));
+    run(&mut e, "object.move", json!({"ids":[truss],"delta":[0,100,0]}));
+    run(&mut e, "variant.save", json!({"name":"B only"}));
+    run(&mut e, "variant.duplicate", json!({"group":"Light","name":"C"}));
+    run(&mut e, "variant.save", json!({"name":"C only"}));
+    assert!(e.execute("variant.delete", json!({"group":"Light","name":"C","fallback":"C"})).is_err());
+    run(&mut e, "variant.delete", json!({"group":"Light","name":"C","fallback":"A"}));
+    assert_eq!(world_pos(&e, truss)[1], 2000.);
+    assert_eq!(e.doc().variants.combinations["C only"]["Light"], "A");
+    run(&mut e, "variant.delete", json!({"group":"Light","name":"B"}));
+    assert_eq!(e.doc().variants.combinations["B only"]["Light"], "A");
+    assert!(e.execute("variant.delete", json!({"group":"Light","name":"A"})).is_err());
+    run(&mut e, "variant.delete", json!({"group":"Light"}));
+    assert!(e.doc().variants.groups.is_empty());
+    assert!(e.doc().variants.combinations.is_empty());
+    assert_eq!(world_pos(&e, truss)[1], 2000.);
+}
+
+#[test]
+fn variant_transfer_moves_visible_subtree_and_resolves_independent_output() {
+    let mut e = Engine::new();
+    let (truss, a, b) = rig(&mut e);
+    run(&mut e, "variant.create", json!({"group":"Light","ids":[truss]}));
+    run(&mut e, "variant.create", json!({"group":"PA"}));
+    run(&mut e, "variant.assign", json!({"group":"PA","ids":[a]}));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"A"}));
+    assert_eq!(e.doc().objects[&a].parent, Some(truss));
+    let output = e.doc().with_variants([("PA".into(), "A".into())].into()).unwrap();
+    assert!(!output.objects.contains_key(&a));
+    assert!(output.objects.contains_key(&b));
+    assert!(e.doc().objects.contains_key(&a));
+    run(&mut e, "variant.assign", json!({"group":"PA","ids":[truss]}));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"B"}));
+    run(&mut e, "variant.switch", json!({"group":"PA","name":"A"}));
+    assert!(e.doc().objects.is_empty());
+    run(&mut e, "variant.switch", json!({"group":"PA","name":"B"}));
+    assert_eq!(e.doc().objects.len(), 3);
+}
+
+#[test]
+fn variant_sheet_references_follow_combination_edits() {
+    let mut e = Engine::new();
+    run(&mut e, "variant.create", json!({"group":"Light"}));
+    run(&mut e, "variant.save", json!({"name":"Customer"}));
+    let sheet = id(&run(&mut e, "sheet.create", json!({"combination":"Customer"})));
+    run(&mut e, "variant.rename", json!({"target":"combination","name":"Customer","new_name":"Final"}));
+    assert_eq!(e.doc().sheets[&sheet].combination.as_deref(), Some("Final"));
+    run(&mut e, "variant.delete", json!({"group":"Light"}));
+    assert!(e.doc().sheets[&sheet].combination.is_none());
+}
+
+#[test]
+fn variant_mount_transferred_while_child_was_hidden_preserves_world() {
+    let mut e = Engine::new();
+    let (truss, a, _) = rig(&mut e);
+    let expected = world_pos(&e, a);
+    run(&mut e, "variant.create", json!({"group":"Light","ids":[truss]}));
+    run(&mut e, "object.delete", json!({"ids":[a]}));
+    run(&mut e, "variant.create", json!({"group":"PA"}));
+    run(&mut e, "variant.assign", json!({"group":"PA","ids":[truss]}));
+    run(&mut e, "variant.switch", json!({"group":"PA","name":"A"}));
+    run(&mut e, "variant.switch", json!({"group":"Light","name":"A"}));
+    assert_eq!(world_pos(&e, a), expected);
+    assert!(e.doc().objects[&a].attrs.contains_key("missing_mount"));
+}
+
+#[test]
+fn variant_existing_combinations_keep_the_original_scene_when_splitting_again() {
+    let mut e = Engine::new();
+    run(&mut e, "variant.create", json!({"group":"Light"}));
+    run(&mut e, "variant.save", json!({"name":"Original"}));
+    run(&mut e, "variant.create", json!({"group":"PA","original":"Tops"}));
+    assert_eq!(e.doc().variants.combinations["Original"]["PA"], "Tops");
+    run(&mut e, "variant.delete", json!({"group":"Light"}));
+    run(&mut e, "variant.apply", json!({"name":"Original"}));
+    assert_eq!(e.doc().variants.groups["PA"].active, "Tops");
+}
+
+#[test]
+fn rotate_about_world_axes_keeps_attachment_and_pivot() {
+    let mut e = Engine::new();
+    let stand = id(&run(&mut e, "prop.create", json!({"preset":"tripod"})));
+    let top = id(&run(&mut e, "prop.create", json!({"preset":"top12","parent":stand})));
+    for (axis, expected) in [("x", [0., -1800., 0.]), ("y", [1800., 0., 0.])] {
+        run(&mut e, "object.rotate", json!({"ids":[stand,top],"axis":axis,"pivot":[0,0,0],"angle":90}));
+        assert!(close(world_pos(&e, top), expected));
+        assert_eq!(e.doc().objects[&top].parent, Some(stand));
+        run(&mut e, "history.undo", json!({}));
+        assert!(close(world_pos(&e, top), [0., 0., 1800.]));
+    }
 }

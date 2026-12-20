@@ -775,11 +775,7 @@ pub fn show(ctx: &egui::Context, s: &mut Studio) {
     let width = WIDTH.min(screen.width() - 32.0);
     let top = (screen.height() * 0.11).clamp(24.0, 120.0);
     let id = egui::Id::unique("palette");
-    let frame = egui::Frame::NONE
-        .fill(c.pal_bg)
-        .stroke(egui::Stroke::new(1.0, c.pal_border))
-        .corner_radius(10.0)
-        .shadow(egui::Shadow { offset: [0, 14], blur: 36, spread: 0, color: c.shadow });
+    let frame = crate::dialog_ui::frame(ctx).inner_margin(0.);
     let modal = egui::Modal::new(id)
         .area(egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, top)))
         .frame(frame)
@@ -792,7 +788,7 @@ pub fn show(ctx: &egui::Context, s: &mut Studio) {
                 Some(name) => form(ui, s, &name, &c),
             }
         });
-    if modal.backdrop_response.clicked() && s.ui.palette.open {
+    if (modal.backdrop_response.clicked() || modal.response.should_close()) && s.ui.palette.open {
         s.ui.palette.close();
     }
 }
@@ -807,6 +803,11 @@ fn header(
 ) -> Option<egui::Response> {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
     let p = ui.painter().clone();
+    let close = Rect::from_center_size(pos2(rect.right() - 25., rect.center().y), vec2(18., 18.));
+    let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close));
+    if widgets::icon_button(&mut close_ui, widgets::Icon::Close, "Close command palette").clicked() {
+        ui.close();
+    }
     let mut x = rect.left() + 16.0;
     crate::icons::paint_with(
         &p,
@@ -864,7 +865,7 @@ fn header(
         (Mode::Normal, Some(g)) => tf("palette.hint_group", &[("group", &g.title())]),
         (Mode::Normal, None) => t("palette.hint_root").to_owned(),
     };
-    let field_rect = Rect::from_min_max(pos2(x, rect.top() + 8.0), pos2(rect.right() - 14.0, rect.bottom() - 8.0));
+    let field_rect = Rect::from_min_max(pos2(x, rect.top() + 8.0), pos2(rect.right() - 42.0, rect.bottom() - 8.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new().max_rect(field_rect).layout(egui::Layout::left_to_right(egui::Align::Center)),
     );

@@ -60,7 +60,7 @@ pub(crate) struct Link {
     hidden_tags: BTreeSet<Id>,
 }
 
-fn executable() -> Result<PathBuf, CmdError> {
+pub(crate) fn executable() -> Result<PathBuf, CmdError> {
     let program = match std::env::var_os("STAGECRAFT_BEAMCRAFT") {
         Some(path) => PathBuf::from(path),
         None => std::env::current_exe()

@@ -57,6 +57,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("view_right", "Right elevation", "Ansicht rechts"),
     ("view_section", "Section", "Schnitt"),
     ("view_plan_3d", "Plan from 3D", "Grundriss aus 3D"),
+    ("view_beauty_shot", "Beauty shot", "Lichtansicht"),
     ("view_rendered", "3D view", "3D-Ansicht"),
     ("view_fixture_list", "Fixture list", "Geräteliste"),
     ("rendered_placeholder", "3D view — rendered in the app", "3D-Ansicht — wird in der App gerendert"),
@@ -85,6 +86,7 @@ pub fn view_key(v: &ViewKind) -> &'static str {
         },
         ViewKind::Section { .. } => "view_section",
         ViewKind::PlanFrom3d { .. } => "view_plan_3d",
+        ViewKind::BeautyShot => "view_beauty_shot",
         ViewKind::Rendered { .. } => "view_rendered",
         ViewKind::FixtureList => "view_fixture_list",
     }

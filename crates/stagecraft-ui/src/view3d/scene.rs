@@ -44,6 +44,9 @@ pub struct Buffers {
 struct Entry {
     kind: ObjectKind,
     profile: Option<String>,
+    preset: Option<&'static str>,
+    array: Option<String>,
+    model_color: Option<u32>,
     lod: Lod,
     world: DAffine3,
     mesh: Mesh,
@@ -147,7 +150,22 @@ impl Scene {
             let obj = &doc.objects[id];
             let world = stagecraft_core::geom::world(doc, *id).unwrap_or(DAffine3::IDENTITY);
             let profile = stagecraft_core::patch::fixture_type(doc, obj).map(|ft| &ft.asset);
+            let preset = stagecraft_core::props::spec(obj).map(|(p, _)| p.key);
+            let array = obj.attrs.get(stagecraft_core::array::ATTR);
+            // Allow a model to carry its own opaque sRGB finish.
+            let model_color = if matches!(obj.kind, ObjectKind::Model { .. }) {
+                obj.attrs
+                    .get("model.color")
+                    .and_then(|v| v.strip_prefix('#'))
+                    .filter(|v| v.len() == 6)
+                    .and_then(|v| u32::from_str_radix(v, 16).ok())
+            } else {
+                None
+            };
             if let Some(e) = self.entries.get(id)
+                && e.preset == preset
+                && e.model_color == model_color
+                && e.array.as_ref() == array
                 && e.profile.as_ref() == profile
                 && e.kind == obj.kind
                 && e.lod == *lod
@@ -161,7 +179,17 @@ impl Scene {
                 mesh.bounds().map(|(lo, hi)| (Vec3::from_array(lo).as_dvec3(), Vec3::from_array(hi).as_dvec3()));
             self.entries.insert(
                 *id,
-                Entry { kind: obj.kind.clone(), profile: profile.cloned(), lod: *lod, world, mesh, bounds },
+                Entry {
+                    array: array.cloned(),
+                    model_color,
+                    preset,
+                    kind: obj.kind.clone(),
+                    profile: profile.cloned(),
+                    lod: *lod,
+                    world,
+                    mesh,
+                    bounds,
+                },
             );
             changed = true;
         }
@@ -187,7 +215,7 @@ impl Scene {
                         Some([r, gr, b]) if g.material.tintable() => {
                             TINT_FLAG | u32::from(r) << 16 | u32::from(gr) << 8 | u32::from(b)
                         }
-                        _ => g.material.index(),
+                        _ => e.model_color.map_or_else(|| g.material.index(), |rgb| TINT_FLAG | rgb),
                     };
                 }
             }
@@ -264,6 +292,11 @@ impl Scene {
 
     /// The nearest object hit by `ray`, ignoring geometry the section planes hide.
     pub fn pick(&self, ray: &Ray, planes: &[Plane]) -> Option<Id> {
+        self.hit(ray, planes).map(|(id, _)| id)
+    }
+
+    /// Keep the exact point on the visible triangle for anchored drags and mounting.
+    pub(super) fn hit(&self, ray: &Ray, planes: &[Plane]) -> Option<(Id, DVec3)> {
         let mut best: Option<(f64, Id)> = None;
         for id in &self.visible {
             let Some(e) = self.entries.get(id) else { continue };
@@ -285,7 +318,7 @@ impl Scene {
                 }
             }
         }
-        best.map(|b| b.1)
+        best.map(|(t, id)| (id, ray.origin + ray.dir * t))
     }
 
     pub fn visible(&self) -> &[Id] {
@@ -366,6 +399,34 @@ mod tests {
 
     fn ids(e: &Engine) -> Vec<Id> {
         e.doc().objects.keys().copied().collect()
+    }
+
+    #[test]
+    fn model_finish_changes_without_replacing_geometry() {
+        let mut engine = Engine::new();
+        let top = engine.execute("prop.create", json!({"preset":"top12"})).unwrap();
+        let mut scene = Scene::default();
+        for (color, expected) in [("#FAFAF8", 0xFAFAF8), ("#A56847", 0xA56847)] {
+            engine.execute("object.set_attrs", json!({"ids":[top["id"]],"attrs":{"model.color":color}})).unwrap();
+            scene.sync(engine.doc(), &ids(&engine), &[], &Camera3d::default());
+            assert!(!scene.buffers.vertices.is_empty());
+            assert!(scene.buffers.vertices.iter().all(|v| v.material == (TINT_FLAG | expected)));
+        }
+    }
+
+    #[test]
+    fn catalog_mesh_changes_even_at_identical_dimensions() {
+        let mut e = Engine::new();
+        let top = e.execute("prop.create", json!({"preset":"top12", "size":[540,415,330]})).unwrap();
+        let cam = Camera3d::default();
+        let mut s = Scene::default();
+        s.sync(e.doc(), &ids(&e), &[], &cam);
+        let before = s.buffers.vertices.clone();
+        assert!(!before.is_empty());
+        e.execute("prop.replace", json!({"id":top["id"],"preset":"monitor"})).unwrap();
+        s.sync(e.doc(), &ids(&e), &[], &cam);
+        assert_eq!(s.mesh_builds, 2);
+        assert_ne!(before.len(), s.buffers.vertices.len());
     }
 
     #[test]

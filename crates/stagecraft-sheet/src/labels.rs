@@ -323,6 +323,7 @@ pub fn field_value(doc: &Document, o: &Object, field: &str) -> String {
         "mode" => mode_name(doc, o),
         "type" => type_name(doc, o),
         "footprint" => footprint_text(doc, o),
+        "zoom" => stagecraft_core::patch::manual_zoom(doc, o).map(|z| format!("{}°", z.beam)).unwrap_or_default(),
         "weight" => weight_kg.map(|w| format!("{w:.1} kg")).unwrap_or_default(),
         "name" => o.name.clone(),
         "gel" | "circuit" | "focus" | "note" => o.attrs.get(field).cloned().unwrap_or_default(),

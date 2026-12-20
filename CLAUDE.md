@@ -134,7 +134,10 @@ must stay watertight; `tests/geom.rs` checks all kinds at all levels.
   Document section only links to it. The app's own Settings (`app_settings.rs`, ⌘,, app
   menu on macOS, `ui.app_settings`: theme, tool palette, tutorial offer, recent files,
   catalogue folder) and Help > Keyboard Shortcuts (`ui.shortcuts`, from `command_meta`'s
-  keys) use the same window (`settings::floating`).
+  keys), the array editor and the viewport editor share `dialog_ui::floating`.
+  Use `dialog_ui::modal` for confirmations. Both share the frame, title and close button.
+  Register live editor visibility in `dialog_ui::escape` so the frontmost editor handles
+  Escape before the canvas.
 - Files (`dialogs.rs`): every way in (Open Recent = `ui.open_files`, a drop on the window,
   Finder/Dock through `macos.rs`) ends in `Studio::open_paths`, which opens `.stagecraft`
   (`FileRequest::OpenPath`, asks about unsaved changes) and imports the rest by extension.

@@ -105,6 +105,9 @@ fn delete(ctx: &mut Ctx, a: DeleteArgs) -> CmdResult {
     if doc.layers.len() == 1 {
         return Err(CmdError::invalid("a document keeps at least one layer"));
     }
+    if doc.variants.groups.values().flat_map(|g| g.options.values()).any(|m| m.values().any(|o| o.layer == id)) {
+        return Err(CmdError::invalid("layer still used in another design alternative"));
+    }
     let on_it: Vec<_> = doc.objects.values().filter(|o| o.layer == id).map(|o| o.id).collect();
     let target = match (&a.move_objects_to, on_it.is_empty()) {
         (Some(t), _) => Some(resolve_layer(doc, t)?),

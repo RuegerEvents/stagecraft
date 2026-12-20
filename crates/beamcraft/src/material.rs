@@ -63,7 +63,7 @@ impl Kind {
                 p.metal = m.metallic;
                 p.roughness = m.roughness;
             }
-            if layer.is_some() {
+            if layer.is_some() || name == "stagecraft finish" {
                 p.color = [r, g, b];
             } else if name != "vwdefaultmaterial" && ([r, g, b] != [1.; 3] || self == Self::Generic && !name.is_empty())
             {
@@ -207,20 +207,25 @@ pub fn controls(ui: &mut egui::Ui, scenery: &mut [Scenery], selected: &mut Optio
     }
     egui::CollapsingHeader::new("Materials").open(open.then_some(true)).show(ui, |ui| {
         let label = ui.label("Shift-click scenery to pick a model.");
-        let index = selected.get_or_insert(0);
-        *index = (*index).min(scenery.len() - 1);
+        *selected = selected.filter(|i| *i < scenery.len());
         egui::ComboBox::from_id_salt("surface model")
             .width(ui.available_width())
-            .selected_text(format!("{} · {}", *index + 1, scenery[*index].surface.name))
+            .selected_text(
+                selected.map_or_else(
+                    || "Select a model…".to_owned(),
+                    |i| format!("{} · {}", i + 1, scenery[i].surface.name),
+                ),
+            )
             .truncate()
             .show_ui(ui, |ui| {
                 for (i, m) in scenery.iter().enumerate() {
-                    ui.selectable_value(index, i, format!("{} · {}", i + 1, m.surface.name));
+                    ui.selectable_value(selected, Some(i), format!("{} · {}", i + 1, m.surface.name));
                 }
             })
             .response
             .labelled_by(label.id);
-        let model = &mut scenery[*index];
+        let Some(index) = *selected else { return };
+        let model = &mut scenery[index];
         let first = model.paint.first().copied().unwrap_or_default();
         let change = &mut model.surface.change;
         if model.placements.len() > 1 {

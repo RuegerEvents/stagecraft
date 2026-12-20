@@ -34,7 +34,8 @@ pub fn setup(ctx: &egui::Context) {
         style.spacing.button_padding = egui::vec2(10., 6.);
         style.visuals.panel_fill = PANEL;
         style.visuals.override_text_color = Some(INK);
-        style.visuals.selection.bg_fill = ACCENT;
+        style.visuals.selection.bg_fill = Color32::from_rgb(99, 73, 35);
+        style.visuals.selection.stroke.color = ACCENT;
         style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(51, 58, 70);
         style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(51, 58, 70);
         style.visuals.slider_trailing_fill = true;
@@ -206,7 +207,7 @@ impl Preview {
 fn percent(ui: &mut Ui, label: &str, desc: &str, value: &mut f32, enabled: bool) {
     ui.horizontal(|ui| {
         let id = ui.add_sized([82., 20.], egui::Label::new(label).halign(egui::Align::Min)).on_hover_text(desc).id;
-        ui.spacing_mut().slider_width = (ui.available_width() - 66.).max(60.);
+        ui.spacing_mut().slider_width = (ui.available_width() - 82.).max(40.);
         let mut percent = (*value * 100.).round();
         if ui
             .add_enabled(enabled, egui::Slider::new(&mut percent, 0.0..=100.0).integer().suffix("%"))
@@ -222,7 +223,7 @@ fn percent(ui: &mut Ui, label: &str, desc: &str, value: &mut f32, enabled: bool)
 pub fn exposure(ui: &mut Ui, settings: &mut Settings) {
     ui.horizontal(|ui| {
         let label = ui.add_sized([82., 20.], egui::Label::new("Exposure").halign(egui::Align::Min));
-        ui.spacing_mut().slider_width = (ui.available_width() - 73.).max(60.);
+        ui.spacing_mut().slider_width = (ui.available_width() - 96.).max(40.);
         ui.add(egui::Slider::new(&mut settings.exposure_ev, -4.0..=4.0).step_by(0.1).suffix(" EV").fixed_decimals(1))
             .labelled_by(label.id)
             .on_hover_text("One stop doubles or halves the light in the preview. DMX levels stay unchanged.");
@@ -300,11 +301,13 @@ pub fn surfaces(ui: &mut Ui, settings: &mut Settings) {
     });
 }
 
-pub fn channel_controls(ui: &mut Ui, s: &mut Session, error: &mut Option<String>) {
-    controls(ui, s, error, None);
+/// Returns whether Defaults was explicitly requested, even if the frame already matched.
+pub fn channel_controls(ui: &mut Ui, s: &mut Session, error: &mut Option<String>) -> bool {
+    controls(ui, s, error, None)
 }
 
-fn controls(ui: &mut Ui, s: &mut Session, error: &mut Option<String>, selected: Option<(usize, Option<u32>)>) {
+fn controls(ui: &mut Ui, s: &mut Session, error: &mut Option<String>, selected: Option<(usize, Option<u32>)>) -> bool {
+    let mut defaults = false;
     ui.horizontal_wrapped(|ui| {
         if let Some((i, Some(start))) = selected {
             ui.strong("Test boundary");
@@ -323,6 +326,7 @@ fn controls(ui: &mut Ui, s: &mut Session, error: &mut Option<String>, selected: 
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Defaults").clicked() {
+                defaults = true;
                 s.frame = s.runtime.defaults();
             }
         });
@@ -396,6 +400,7 @@ fn controls(ui: &mut Ui, s: &mut Session, error: &mut Option<String>, selected: 
             ui.label(warning);
         }
     }
+    defaults
 }
 
 enum Action {

@@ -6,10 +6,12 @@
 //! - [`gpu`]: wgpu pipelines behind an `egui_wgpu` paint callback; [`gpu::install`]
 //!   must run once per render state (eframe start-up, or a test's renderer).
 //!
-//! Input: left-drag orbits, right/middle/Shift-drag pans, wheel and pinch zoom at the
+//! Input: Move and Rotate edit an existing selection. Other left drags orbit, right/middle/Shift-drag pans, wheel and pinch zoom at the
 //! pointer, two-finger trackpad scroll orbits (Shift pans), a click selects.
 
 pub mod camera;
+mod edit;
+mod gizmo;
 pub mod gpu;
 pub mod offscreen;
 pub mod scene;
@@ -75,6 +77,8 @@ pub struct View3d {
     /// The bounds the last fit framed.
     pub fitted: Option<(DVec3, DVec3)>,
     pub scene: Scene,
+    moving: Option<edit::Move>,
+    selecting_drag: bool,
 }
 
 impl Default for View3d {
@@ -88,6 +92,8 @@ impl Default for View3d {
             follow: true,
             fitted: None,
             scene: Scene::default(),
+            moving: None,
+            selecting_drag: false,
         }
     }
 }
@@ -202,13 +208,20 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         v.fit(None);
         v.scene.sync(s.engine.doc(), &ids, &selection, &v.camera);
     }
-    let before = v.camera;
-    navigate(ui, &resp, &mut v.camera);
-    if v.camera != before {
-        v.follow = false;
+    let (handled, preview) = edit::interact(ui, &resp, s);
+    let v = &mut s.ui.view3d;
+    if !handled {
+        let before = v.camera;
+        navigate(ui, &resp, &mut v.camera);
+        if v.camera != before {
+            v.follow = false;
+        }
     }
-    // Detail levels follow the camera.
-    v.scene.sync(s.engine.doc(), &ids, &selection, &v.camera);
+    let doc = preview.as_ref().map_or_else(|| s.engine.doc(), |e| e.doc());
+    let visible = if handled { crate::canvas::visible_ids(doc, &s.ui) } else { ids };
+    let v = &mut s.ui.view3d;
+    let selected = preview.as_ref().map_or_else(|| s.engine.selection(), |e| e.selection());
+    v.scene.sync(doc, &visible, selected, &v.camera);
     let planes = v.section.planes();
     v.scene.update_caps(&planes);
 
@@ -217,7 +230,8 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
     } else {
         None
     };
-    if resp.clicked_by(PointerButton::Primary)
+    if !handled
+        && resp.clicked_by(PointerButton::Primary)
         && let Some(pos) = resp.interact_pointer_pos()
     {
         let hit = v.scene.pick(&v.camera.ray(pos), &planes);
@@ -244,6 +258,7 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, pal.background);
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, frame));
+    gizmo::paint(ui, s, &resp);
     overlay(ui, s, rect);
 }
 

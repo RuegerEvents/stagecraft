@@ -7,6 +7,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+image.workspace = true
 glam.workspace = true
 stagecraft-gdtf.workspace = true
 stagecraft-mvr.workspace = true
@@ -28,7 +29,6 @@ craft-dwg.workspace = true
 tempfile.workspace = true
 zip.workspace = true
 glam.workspace = true
-image.workspace = true
 
 # Crash-safe saves; the browser build has no files.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

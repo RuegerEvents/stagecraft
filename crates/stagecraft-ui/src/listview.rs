@@ -74,8 +74,14 @@ pub fn group(ui: &mut Ui, title: &str) {
 /// One entry: the full-width row, its hover or selection fill, the cell rects and the text
 /// colour to paint them with. The response is named `name` for tests and screen readers.
 pub fn row(ui: &mut Ui, cols: &[Col], selected: bool, name: &str) -> (Response, Vec<Rect>, Color32) {
+    sized_row(ui, cols, selected, name, ROW_H)
+}
+pub fn catalog_row(ui: &mut Ui, cols: &[Col], selected: bool, name: &str) -> (Response, Vec<Rect>, Color32) {
+    sized_row(ui, cols, selected, name, 46.)
+}
+fn sized_row(ui: &mut Ui, cols: &[Col], selected: bool, name: &str, height: f32) -> (Response, Vec<Rect>, Color32) {
     let c = theme::of(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, name));
     if crate::tutorial::mark(ui.ctx(), name, rect) {
         crate::tutorial::reveal(&resp, name);

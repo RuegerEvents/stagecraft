@@ -3,7 +3,8 @@
 //! dimension format, decimal separator and the title block fields. Every change is a
 //! command (`doc.set_units`, `doc.set_meta`); `ui.project_settings` opens and closes it.
 
-use egui::{Align2, RichText, Ui, vec2};
+use crate::dialog_ui::floating;
+use egui::{RichText, Ui};
 use serde_json::json;
 use stagecraft_core::units::{LengthUnit, Units};
 
@@ -30,70 +31,9 @@ pub fn show(ctx: &egui::Context, s: &mut Studio) {
     let open = floating(ctx, "project_settings", t("settings.title"), "settings-2", "Project Settings", 400.0, |ui| {
         body(ui, s);
     });
-    if !open || (escape(ctx) && !s.ui.palette.open) {
+    if !open {
         s.ui.project_settings = false;
     }
-}
-
-/// Escape with no text field taking it.
-pub fn escape(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.text_edit_focused()
-}
-
-/// A non-blocking settings-style window: icon and title, a close button, `body`, and Done.
-/// `name` names its buttons for tests ("Close <name>"). Returns false once closed.
-pub fn floating(
-    ctx: &egui::Context,
-    id: &str,
-    title: &str,
-    icon: &'static str,
-    name: &str,
-    width: f32,
-    body: impl FnOnce(&mut Ui),
-) -> bool {
-    let c = theme::tokens(ctx.theme() == egui::Theme::Dark);
-    let frame = egui::Frame::NONE
-        .fill(c.pal_bg)
-        .stroke(egui::Stroke::new(1.0, c.pal_border))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::same(16))
-        .shadow(egui::Shadow { offset: [0, 14], blur: 36, spread: 0, color: c.shadow });
-    let mut open = true;
-    egui::Window::new(title)
-        .id(egui::Id::unique(id))
-        .title_bar(false)
-        .frame(frame)
-        .resizable(false)
-        .default_pos(ctx.content_rect().center() - vec2(width / 2.0 + 16.0, 290.0))
-        .pivot(Align2::LEFT_TOP)
-        .show(ctx, |ui| {
-            ui.set_width(width);
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
-                crate::icons::paint(ui, r, icon, 16.0, c.accent);
-                ui.add_space(2.0);
-                ui.label(RichText::new(title).font(theme::bold(14.0)).color(c.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::icon_button(ui, widgets::Icon::Close, &format!("Close {name} window")).clicked() {
-                        open = false;
-                    }
-                });
-            });
-            body(ui);
-            ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let done = egui::Button::new(RichText::new(t("settings.done")).color(c.on_accent).strong())
-                    .fill(c.accent)
-                    .corner_radius(5.0)
-                    .min_size(vec2(64.0, 24.0));
-                let r = ui.add(done);
-                widgets::name(&r, egui::Role::Button, format!("Close {name}"));
-                if r.clicked() {
-                    open = false;
-                }
-            });
-        });
-    open
 }
 
 fn body(ui: &mut Ui, s: &mut Studio) {

@@ -98,9 +98,23 @@ pub struct FixtureType {
     /// (`gdtf.update {battery}`). Kept when the type is replaced.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub battery: bool,
+    /// [min beam, max beam, min field, max field] in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_zoom_range: Option<[f64; 4]>,
 }
 
 impl FixtureType {
+    pub fn zoom_range(&self) -> Option<[f64; 4]> {
+        let configured = self.manual_zoom_range.filter(|r| stagecraft_mvr::optics::ManualZoom::valid_range(*r));
+        // Also recognize archived QuikSpot profiles predating manual optics.
+        // https://astera-led.com/products/quikspot/specs/
+        configured.or_else(|| {
+            (self.manufacturer.to_ascii_lowercase().starts_with("astera")
+                && self.name.to_ascii_lowercase().contains("quikspot"))
+            .then_some([13., 60., 20., 75.])
+        })
+    }
+
     pub fn mode(&self, name: &str) -> Option<&ModeInfo> {
         self.modes.iter().find(|m| m.name == name)
     }
@@ -179,6 +193,7 @@ pub fn read_gdtf(file_name: &str, bytes: Vec<u8>, key: Option<&str>) -> Result<(
         warnings,
         placeholder: false,
         battery: false,
+        manual_zoom_range: None,
     };
     Ok((t, asset))
 }

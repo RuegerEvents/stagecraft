@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec3;
 use stagecraft_core::model::{Document, Object, ObjectKind};
+use stagecraft_core::power::{self, Power};
 use stagecraft_core::sheet::text::tr;
 use stagecraft_core::sheet::{
     LabelTemplate, Sheet, Side, TagLines, TextAlign, TitleBlock, TitleItem, ViewKind, Viewport, base64_decode,
 };
 use stagecraft_core::units::{Language, LengthFormat};
-use stagecraft_core::power::{self, Power};
 use stagecraft_core::{Id, geom};
 use stagecraft_geom::section::Plane;
 use stagecraft_geom::{Detail, FillClass, LineClass, MaterialClass, PlanPrim, PlanStyle, TextAnchor, math};
@@ -383,8 +383,8 @@ pub fn effective_crop(doc: &Document, vp: &Viewport, source: &dyn VectorViewSour
             let spec = view_spec(vp)?;
             source.view(doc, &ids, &spec, view_options(vp)).bounds().map(|b| grow(b, 0.02))
         }
-        ViewKind::Rendered { .. } => {
-            let [w, h] = RENDERED_SIZE;
+        ViewKind::Rendered { .. } | ViewKind::BeautyShot => {
+            let [w, h] = if vp.view == ViewKind::BeautyShot { [180., 101.25] } else { RENDERED_SIZE };
             let (w, h) = (w * vp.scale, h * vp.scale);
             Some([[-w / 2.0, -h / 2.0], [w / 2.0, h / 2.0]])
         }
@@ -398,7 +398,7 @@ struct Composed {
     labels: Vec<LabelHit>,
 }
 
-fn compose_viewport(doc: &Document, vp: &Viewport, inputs: &Inputs) -> Option<Composed> {
+fn compose_viewport(doc: &Document, vp: &Viewport, inputs: &Inputs, loads: bool) -> Option<Composed> {
     if vp.view == ViewKind::FixtureList {
         let (prims, rect) = fixture_table(doc, vp);
         return Some(Composed { prims, rect, labels: Vec::new() });
@@ -465,6 +465,20 @@ fn compose_viewport(doc: &Document, vp: &Viewport, inputs: &Inputs) -> Option<Co
                 inner.push(Prim::Path { rings, closed: false, pen: Some(pen), fill: None });
             }
         }
+        ViewKind::BeautyShot => {
+            let data = asset_image(doc, vp.shot_asset.as_deref()?)?;
+            let (w, h) = data.size()?;
+            let scale = ((rect[1][0] - rect[0][0]) / w as f64).min((rect[1][1] - rect[0][1]) / h as f64);
+            let half = [w as f64 * scale * 0.5, h as f64 * scale * 0.5];
+            let [x, y] = vp.position;
+            inner.push(Prim::Image {
+                min: [x - half[0], y - half[1]],
+                max: [x + half[0], y + half[1]],
+                angle: 0.,
+                opacity: 1.,
+                data,
+            });
+        }
         ViewKind::Rendered { .. } => match inputs.rasters.get(&vp.id) {
             Some(img) => {
                 inner.push(Prim::Image { min: rect[0], max: rect[1], angle: 0.0, opacity: 1.0, data: img.clone() })
@@ -505,6 +519,9 @@ fn compose_viewport(doc: &Document, vp: &Viewport, inputs: &Inputs) -> Option<Co
                 LabelHit { viewport: vp.id, fixture: l.fixture, min: b[0], max: b[1] }
             })
             .collect();
+    }
+    if loads && matches!(vp.view, ViewKind::Plan | ViewKind::PlanFrom3d { .. }) {
+        inner.extend(crate::loads::annotations(doc, &ids, rect, |p| m.to_paper(p)));
     }
     Some(Composed { prims: vec![Prim::Clip { min: rect[0], max: rect[1], prims: inner }], rect, labels: hits })
 }
@@ -603,7 +620,7 @@ fn viewport_title(doc: &Document, vp: &Viewport, rect: [P2; 2], out: &mut Vec<Pr
     }
     let w = text_width(&vp.name, 3.0, true);
     out.push(name);
-    let vector = !matches!(vp.view, ViewKind::FixtureList | ViewKind::Rendered { .. });
+    let vector = !matches!(vp.view, ViewKind::BeautyShot | ViewKind::FixtureList | ViewKind::Rendered { .. });
     let mut after = x + w + 3.0;
     if vector {
         let s = format!("1:{}", vp.scale);
@@ -729,7 +746,11 @@ fn fixture_table(doc: &Document, vp: &Viewport) -> (Vec<Prim>, [P2; 2]) {
         let mut lines = vec![(power_sum_line(lang, tr(lang, "power_total"), &report.total), true)];
         if report.circuits.keys().any(|c| !c.is_empty()) {
             for (c, sum) in &report.circuits {
-                let name = if c.is_empty() { tr(lang, "no_circuit").to_owned() } else { format!("{} {c}", tr(lang, "circuit")) };
+                let name = if c.is_empty() {
+                    tr(lang, "no_circuit").to_owned()
+                } else {
+                    format!("{} {c}", tr(lang, "circuit"))
+                };
                 lines.push((power_sum_line(lang, &name, sum), false));
             }
         }
@@ -804,6 +825,7 @@ pub fn placeholders(doc: &Document, sheet: &Sheet) -> Vec<(&'static str, String)
         ("production_dates", m.production_dates.clone()),
         ("scale", scales.join(", ")),
         ("revision", m.revision.clone()),
+        ("combination", sheet.combination.clone().unwrap_or_default()),
         ("sheet_name", sheet.name.clone()),
         ("sheet_number", sheet.number.clone()),
         ("sheet_rev", sheet_rev.join("  ·  ")),
@@ -968,7 +990,8 @@ fn legend(doc: &Document, sheet: &Sheet, right: f64, bottom: f64, width: f64, ou
                 seen.push(o.id);
                 let fp = stagecraft_core::patch::mode(doc, o).map(|m| m.footprint_text());
                 let p = power::of(doc, o);
-                let e = counts.entry(fixture_type(doc, o)).or_insert((0, o.id, fp.clone(), Some(p), Default::default()));
+                let e =
+                    counts.entry(fixture_type(doc, o)).or_insert((0, o.id, fp.clone(), Some(p), Default::default()));
                 e.0 += 1;
                 if e.2 != fp {
                     e.2 = None;
@@ -1166,7 +1189,7 @@ fn legend_symbol(doc: &Document, fixture: Id, c: P2, out: &mut Vec<Prim>) {
 /// A page of `size` mm with only `vp` on it: no frame, title block, legend or stamp (the
 /// Quick Look preview). `None` if the viewport shows nothing.
 pub fn single_view_page(doc: &Document, vp: &Viewport, size: P2, inputs: &Inputs) -> Option<Page> {
-    let c = compose_viewport(doc, vp, inputs)?;
+    let c = compose_viewport(doc, vp, inputs, false)?;
     let mut prims = vec![Prim::rect([0.0, 0.0], size, None, Some(Rgb::WHITE))];
     let start = prims.len();
     prims.extend(c.prims);
@@ -1177,12 +1200,14 @@ pub fn single_view_page(doc: &Document, vp: &Viewport, size: P2, inputs: &Inputs
 /// Compose one sheet. `None` if it does not exist.
 pub fn compose(doc: &Document, sheet: Id, inputs: &Inputs) -> Option<Page> {
     let sheet = doc.sheets.get(&sheet)?;
+    let design = sheet.design(doc);
+    let doc = &*design;
     let [w, h] = sheet.size();
     let mut prims = vec![Prim::rect([0.0, 0.0], [w, h], None, Some(Rgb::WHITE))];
     let mut viewports = Vec::new();
     let mut labels = Vec::new();
     for vp in &sheet.viewports {
-        let Some(c) = compose_viewport(doc, vp, inputs) else { continue };
+        let Some(c) = compose_viewport(doc, vp, inputs, sheet.loads) else { continue };
         let start = prims.len();
         prims.extend(c.prims);
         viewport_title(doc, vp, c.rect, &mut prims);

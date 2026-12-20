@@ -1,9 +1,19 @@
 //! A minimal glTF 2.0 binary writer for MVR geometry: one mesh, one node, positions,
-//! normals and 32-bit indices, no materials. Input in MVR space (mm, z up); the file
+//! normals and 32-bit indices and an optional surface colour. Input in MVR space (mm, z up); the file
 //! is in glTF space (metres, y up): (x, y, z) → (x, z, −y) / 1000. Deterministic.
 
 /// Writes a `.glb`. `normals` may be empty. Indices must be triangles into `positions`.
 pub fn write_glb(positions: &[[f32; 3]], normals: &[[f32; 3]], indices: &[u32]) -> Vec<u8> {
+    write_colored_glb(positions, normals, indices, None)
+}
+
+/// Bake a model's sRGB finish into the primitive. glTF baseColorFactor is linear.
+pub fn write_colored_glb(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    indices: &[u32],
+    color: Option<[u8; 3]>,
+) -> Vec<u8> {
     let to_gltf = |p: [f32; 3], k: f32| [p[0] * k, p[2] * k, -p[1] * k];
     let pos: Vec<[f32; 3]> = positions.iter().map(|p| to_gltf(*p, 0.001)).collect();
     let nrm: Vec<[f32; 3]> =
@@ -74,7 +84,18 @@ pub fn write_glb(positions: &[[f32; 3]], normals: &[[f32; 3]], indices: &[u32]) 
         views.join(","),
         bin.len()
     );
-    let mut json = json.into_bytes();
+    let mut json = if let Some(rgb) = color {
+        let [r, g, b] = rgb.map(|byte| {
+            let v = byte as f32 / 255.;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        });
+        let mut root: serde_json::Value = serde_json::from_str(&json).expect("generated glTF");
+        root["materials"] = serde_json::json!([{"name":"StageCraft finish","pbrMetallicRoughness":{"baseColorFactor":[r,g,b,1.0],"metallicFactor":0.0,"roughnessFactor":0.75}}]);
+        root["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+        serde_json::to_vec(&root).expect("generated material")
+    } else {
+        json.into_bytes()
+    };
     while !json.len().is_multiple_of(4) {
         json.push(b' ');
     }

@@ -18,6 +18,12 @@ pub fn fixture_type<'d>(doc: &'d Document, o: &Object) -> Option<&'d FixtureType
     doc.fixture_types.get(k)
 }
 
+pub fn manual_zoom(doc: &Document, o: &Object) -> Option<stagecraft_mvr::optics::ManualZoom> {
+    let ObjectKind::Fixture { manual_zoom_deg, .. } = o.kind else { return None };
+    let range = fixture_type(doc, o)?.zoom_range()?;
+    stagecraft_mvr::optics::ManualZoom::new(manual_zoom_deg.unwrap_or(range[0]).clamp(range[0], range[1]), range)
+}
+
 /// The fixture's mode in its type (named, else the first).
 pub fn mode<'d>(doc: &'d Document, o: &Object) -> Option<&'d ModeInfo> {
     let ObjectKind::Fixture { mode, .. } = &o.kind else { return None };
@@ -81,12 +87,20 @@ pub enum Problem {
     CrossesUniverse { part: usize },
 }
 
+pub fn reserved(doc: &Document) -> impl Iterator<Item = &Object> {
+    doc.variants.groups.values().filter_map(|g| g.reserved.get(&g.active)).flat_map(|m| m.values())
+}
+
 /// Every patch problem, per fixture. Overlaps are reported on both fixtures.
 pub fn conflicts(doc: &Document) -> BTreeMap<Id, Vec<Problem>> {
-    let mut all: Vec<Range> = doc.objects.values().flat_map(|o| ranges(doc, o)).collect();
+    let mut all: Vec<Range> = doc.objects.values().chain(reserved(doc)).flat_map(|o| ranges(doc, o)).collect();
     all.sort_by_key(|r| (r.first, r.last));
     let mut out: BTreeMap<Id, Vec<Problem>> = BTreeMap::new();
     let mut add = |id: Id, p: Problem| {
+        // A reservation occupies slots but is not a live fixture in the report.
+        if !doc.objects.contains_key(&id) {
+            return;
+        }
         let v = out.entry(id).or_default();
         if !v.contains(&p) {
             v.push(p);
@@ -120,6 +134,7 @@ pub fn used(doc: &Document, except: &BTreeSet<Id>) -> Vec<(u32, u32)> {
     let mut v: Vec<(u32, u32)> = doc
         .objects
         .values()
+        .chain(reserved(doc))
         .filter(|o| !except.contains(&o.id))
         .flat_map(|o| ranges(doc, o))
         .map(|r| (r.first, r.last))

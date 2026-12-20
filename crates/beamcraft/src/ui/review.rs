@@ -56,7 +56,7 @@ fn review_rig() {
         .build_ui_state(
             |ui, a: &mut App| {
                 let s = a.session.clone();
-                a.view(ui, &mut s.lock().unwrap())
+                a.view(ui, &mut s.lock().unwrap(), false)
             },
             app,
         );
@@ -203,7 +203,7 @@ fn opaque_deck_and_throw() {
         .build_ui_state(
             |ui, a: &mut App| {
                 let s = a.session.clone();
-                a.view(ui, &mut s.lock().unwrap())
+                a.view(ui, &mut s.lock().unwrap(), false)
             },
             app,
         );
@@ -284,7 +284,7 @@ fn projected_optics() {
         .build_ui_state(
             |ui, a: &mut App| {
                 let s = a.session.clone();
-                a.view(ui, &mut s.lock().unwrap())
+                a.view(ui, &mut s.lock().unwrap(), false)
             },
             app,
         );
@@ -363,7 +363,7 @@ fn independent_fill_bloom_flare_and_materials() {
         .build_ui_state(
             |ui, a: &mut App| {
                 let s = a.session.clone();
-                a.view(ui, &mut s.lock().unwrap())
+                a.view(ui, &mut s.lock().unwrap(), false)
             },
             app,
         );
@@ -405,6 +405,10 @@ fn rehearsal_panels() {
     use serde_json::json;
     let mut scene = Session::demo();
     scene.preview.speed = 0.;
+    if let Some(path) = std::env::var_os("BEAMCRAFT_RIG") {
+        scene.open(&PathBuf::from(path)).unwrap();
+        scene.preview.speed = 0.;
+    }
     scene.execute("look_store", &json!({"name":"Opening"})).unwrap();
     scene.execute("camera_store", &json!({"name":"Centre"})).unwrap();
     let rs = egui_kittest::wgpu::create_render_state(
@@ -416,6 +420,7 @@ fn rehearsal_panels() {
     let app = App::new(egui::Context::default(), rs, session.clone());
     let mut h = egui_kittest::Harness::builder()
         .with_context_setup(fixturecraft::ui::setup)
+        .with_max_steps(14)
         .with_size(egui::vec2(1380., 850.))
         .renderer(renderer)
         .build_ui_state(|ui, a: &mut App| a.show(ui), app);
@@ -432,5 +437,291 @@ fn rehearsal_panels() {
         if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
             h.render().unwrap().save(PathBuf::from(dir).join(format!("{tab}.png"))).unwrap();
         }
+    }
+
+    h.get_by_label("Project").click();
+    h.run();
+    h.get_by_label("Export MP4…").click();
+    h.run();
+    h.get_by_label("Loop tracks");
+    h.get_by_label("Looks (0)").click();
+    h.run();
+    h.get_by_label("Select all").click();
+    h.run();
+    let count = session.lock().unwrap().show.looks.names().len();
+    h.get_by_label(&format!("Looks ({count})"));
+    if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
+        h.render().unwrap().save(PathBuf::from(dir).join("Export.png")).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "native wgpu adapter"]
+fn deck_blocks_unmapped_beams_only_inside_its_footprint() {
+    use glam::Mat4;
+    use stagecraft_gdtf::{PrimitiveType, models::primitives::primitive};
+    let mut scene = Session::demo();
+    scene.units.truncate(1);
+    let lamp = &mut scene.units[0];
+    lamp.world = Mat4::from_translation(Vec3::Z * 5000.);
+    lamp.device = Some(fixturecraft::Session::demo());
+    lamp.device.as_mut().unwrap().set(2, 255).unwrap();
+    scene.floor = 0.;
+    scene.deck = Some(2500.);
+    scene.preview.shadows = false;
+    scene.preview.glare = 0.;
+    scene.preview.ambient = 0.;
+    scene.preview.fill = 0.;
+    scene.preview.haze = 0.;
+    scene.preview.reflections = 0.;
+    scene.scenery = vec![crate::rig::Scenery {
+        surface: Default::default(),
+        paint: vec![],
+        mesh: primitive(&PrimitiveType::Cube, Vec3::new(2200., 2200., 100.)),
+        placements: vec![Mat4::from_translation(Vec3::Z * 2450.)],
+    }];
+    scene.show.current =
+        Some(stagecraft_mvr::link::Camera { target: [0.; 3], yaw: -90., pitch: 18., distance: 5000., fov: 36. });
+    let green = |s: &Session| export::pixels(s, 320, 180, false).unwrap()[(90 * 320 + 160) * 4 + 1];
+    for mode in [Mode::Live, Mode::Studio, Mode::Focus] {
+        scene.preview.mode = mode;
+        scene.scenery[0].placements[0].w_axis.x = 0.;
+        let blocked = green(&scene);
+        scene.scenery[0].placements[0].w_axis.x = 3500.;
+        let open = green(&scene);
+        assert!(open > blocked.saturating_add(20), "{mode:?}: blocked {blocked}, open {open}");
+    }
+}
+
+#[test]
+#[ignore = "GPU and optional BEAMCRAFT_RIG"]
+fn fixture_desk_review() {
+    let Some(path) = std::env::var_os("BEAMCRAFT_RIG") else { return };
+    let mut rig = Session::demo();
+    rig.open(&PathBuf::from(path)).unwrap();
+    rig.preview.speed = 0.;
+    let rs = egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone());
+    let rig = Arc::new(Mutex::new(rig));
+    let app = App::new(egui::Context::default(), rs, rig.clone());
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(fixturecraft::ui::setup)
+        .with_size(egui::vec2(1440., 900.))
+        .renderer(renderer)
+        .build_ui_state(|ui, a: &mut App| a.show(ui), app);
+    use egui_kittest::kittest::Queryable;
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::Role::Tab, "Scene").click();
+    h.run_steps(4);
+    let initial = h.state().view_rect;
+    for ev in [-4., -1.5, 0., 4.] {
+        rig.lock().unwrap().preview.exposure_ev = ev;
+        h.run_steps(3);
+        assert_eq!(h.state().view_rect, initial);
+    }
+    rig.lock().unwrap().preview.exposure_ev = 0.;
+    h.get_by_label("Select all").click();
+    h.run_steps(3);
+    assert!(h.state().selection.multiple());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(rig.lock().unwrap().selected.is_none());
+    let mut profiles = std::collections::BTreeSet::new();
+    let count = rig.lock().unwrap().units.len();
+    for i in 0..count {
+        {
+            let mut s = rig.lock().unwrap();
+            let Some(d) = &s.units[i].device else { continue };
+            if !profiles.insert(d.file.fixture.name.clone()) {
+                continue;
+            }
+            println!(
+                "{} {:?}",
+                d.file.fixture.name,
+                d.runtime
+                    .channels
+                    .iter()
+                    .map(|c| (&c.patch.attribute, c.default, c.color_slots().count(), c.shutter_level(true)))
+                    .collect::<Vec<_>>()
+            );
+            s.selected = Some(i);
+        }
+        h.run_steps(4);
+        if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
+            h.render().unwrap().save(PathBuf::from(dir).join(format!("desk-{i}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "native GPU"]
+fn studio_refines_and_restarts_after_camera_and_light_changes() {
+    let mut rig = Session::demo();
+    if let Some(path) = std::env::var_os("BEAMCRAFT_RIG") {
+        rig.open(&PathBuf::from(path)).unwrap();
+    }
+    rig.preview.speed = 0.;
+    rig.preview.mode = Mode::Studio;
+    let rs = egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone());
+    let rig = Arc::new(Mutex::new(rig));
+    let app = App::new(egui::Context::default(), rs, rig.clone());
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(fixturecraft::ui::setup)
+        .with_size(egui::vec2(916., 696.))
+        .with_step_dt(1. / 60.)
+        .renderer(renderer)
+        .build_ui_state(
+            |ui, a: &mut App| {
+                let s = a.session.clone();
+                a.view(ui, &mut s.lock().unwrap(), false);
+            },
+            app,
+        );
+    let assert_studio_frame = |app: &App| {
+        assert_eq!(app.renderer.settings.mode, Mode::Studio);
+        assert_eq!(app.renderer.effects.counts[2..], [1., 0.5]);
+        assert_eq!(app.renderer.jitter, glam::Vec2::ZERO);
+        assert_eq!(app.refinement.count, 0);
+    };
+    h.step();
+    assert_studio_frame(h.state());
+    h.run_steps(28);
+    assert_eq!(h.state().refinement.count, 4);
+    let image = h.render().unwrap();
+    if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
+        image.save(PathBuf::from(dir).join("studio-idle.png")).unwrap();
+    }
+    h.step();
+    assert_eq!(image, h.render().unwrap());
+    h.hover_at(h.state().view_rect.center());
+    h.event(egui::Event::Zoom(1.1));
+    h.run_steps(2);
+    assert_studio_frame(h.state());
+    h.run_steps(28);
+    assert_eq!(h.state().refinement.count, 4);
+    let zoomed = h.render().unwrap();
+    assert!(image != zoomed);
+    let look = serde_json::json!({"name":"Before edit","seconds":0.0});
+    {
+        let mut s = rig.lock().unwrap();
+        s.execute("look_store", &look).unwrap();
+        for unit in &mut s.units {
+            if let Some(d) = &mut unit.device {
+                for frame in &mut d.frame {
+                    frame.fill(0);
+                }
+            }
+        }
+    }
+    h.step();
+    assert_studio_frame(h.state());
+    let blackout = h.render().unwrap();
+    rig.lock().unwrap().execute("look_recall", &look).unwrap();
+    h.step();
+    assert_studio_frame(h.state());
+    let recalled = h.render().unwrap();
+    assert!(recalled != blackout);
+    h.run_steps(28);
+    assert_eq!(h.state().refinement.count, 4);
+    let settled = h.render().unwrap();
+    if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
+        recalled.save(PathBuf::from(&dir).join("studio-recall.png")).unwrap();
+        settled.save(PathBuf::from(dir).join("studio-settled.png")).unwrap();
+    }
+    rig.lock().unwrap().preview.mode = Mode::Live;
+    h.step();
+    assert_eq!(h.state().renderer.settings.mode, Mode::Live);
+    assert_eq!(h.state().renderer.effects.counts[2], 0.);
+    rig.lock().unwrap().preview.mode = Mode::Focus;
+    h.run_steps(18);
+    assert_eq!(h.state().refinement.count, 0);
+}
+
+#[test]
+#[ignore = "native wgpu adapter"]
+fn oblique_deck_does_not_shadow_itself_across_a_screen_row() {
+    use glam::Mat4;
+    use stagecraft_gdtf::{PrimitiveType, models::primitives::primitive};
+    let mut scene = Session::demo();
+    scene.units.truncate(1);
+    scene.units[0].world = Mat4::from_translation(Vec3::Z * 5000.);
+    let mut lamp = fixturecraft::Session::demo();
+    lamp.set(2, 255).unwrap();
+    scene.units[0].device = Some(lamp);
+    scene.floor = -200.;
+    scene.deck = Some(0.);
+    scene.preview = lighting_renderer::Settings {
+        mode: Mode::Studio,
+        ambient: 0.,
+        fill: 0.,
+        glare: 0.,
+        shadows: false,
+        haze: 0.,
+        reflections: 0.,
+        ..Default::default()
+    };
+    scene.scenery = vec![crate::rig::Scenery {
+        surface: Default::default(),
+        paint: vec![],
+        mesh: primitive(&PrimitiveType::Cube, Vec3::new(12000., 12000., 160.)),
+        placements: vec![Mat4::from_translation(Vec3::NEG_Z * 80.)],
+    }];
+    // The projected depth gradient crosses 0.2% near the centre of this
+    // image. The centre of the beam should remain continuously illuminated.
+    scene.show.current =
+        Some(stagecraft_mvr::link::Camera { target: [0.; 3], yaw: -84., pitch: 16., distance: 11600., fov: 38. });
+    let pixels = export::pixels(&scene, 480, 900, false).unwrap();
+    let rows: Vec<_> =
+        (443..458).map(|y| (230..250).map(|x| f32::from(pixels[(y * 480 + x) * 4 + 1])).sum::<f32>() / 20.).collect();
+    assert!(rows[7] > 20. && rows.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 5.), "{rows:?}");
+}
+
+#[test]
+#[ignore = "native GPU"]
+fn preview_fullscreen_and_export_quality() {
+    use egui_kittest::kittest::Queryable;
+    let mut scene = Session::demo();
+    scene.preview.speed = 0.;
+    let rs = egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone());
+    let app = App::new(egui::Context::default(), rs, Arc::new(Mutex::new(scene)));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(fixturecraft::ui::setup)
+        .with_size(egui::vec2(1280., 760.))
+        .renderer(renderer)
+        .build_ui_state(|ui, a: &mut App| a.show(ui), app);
+    h.run_steps(4);
+    let rect = h.state().view_rect;
+    h.get_by_label("Full screen").click();
+    h.run_steps(3);
+    assert!(h.state().view_rect.width() > rect.width() + 400.);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(rect, h.state().view_rect);
+    h.get_by_label("Project").click();
+    h.run_steps(3);
+    h.get_by_label("Export PNG…").click();
+    h.run_steps(4);
+    h.get_by_label("About export quality").click();
+    h.run_steps(4);
+    h.get_by_label("Export quality");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    for (i, name) in [(0, "Preview"), (1, "Offline"), (2, "Maximum")] {
+        h.get_by_role_and_label(egui::Role::ComboBox, "Quality").click();
+        h.run_steps(3);
+        h.get_by_label(name).click();
+        h.run_steps(3);
+        assert_eq!(h.state().rehearsal.png_quality, i);
     }
 }

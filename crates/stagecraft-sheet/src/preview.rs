@@ -54,6 +54,7 @@ fn viewport(view: ViewKind, scale: f64, crop: Option<[P2; 2]>, position: P2) -> 
         id: Uuid::new_v4(),
         name: String::new(),
         view,
+        shot_asset: None,
         scale,
         crop,
         position,
@@ -103,7 +104,9 @@ pub fn make(doc: &Document, render: Option<&Render>) -> Option<Preview> {
         let hide: Vec<_> = d3
             .objects
             .iter()
-            .filter(|(_, o)| matches!(o.kind, ObjectKind::Ceiling { .. } | ObjectKind::Underlay { .. } | ObjectKind::Note { .. }))
+            .filter(|(_, o)| {
+                matches!(o.kind, ObjectKind::Ceiling { .. } | ObjectKind::Underlay { .. } | ObjectKind::Note { .. })
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in hide {

@@ -2,6 +2,7 @@
 //! All world coordinates are millimetres. Meshes stay on the GPU between poses.
 
 mod bounce;
+mod deck;
 mod emission;
 mod material;
 pub use material::{Paint, TEXTURE_SIDE};
@@ -49,10 +50,10 @@ impl Default for Settings {
             ambient: 0.32,
             fill: 0.08,
             flare: 0.04,
-            haze: 0.48,
-            wisps: 0.62,
-            turbulence: 0.5,
-            speed: 0.32,
+            haze: 0.22,
+            wisps: 0.12,
+            turbulence: 0.20,
+            speed: 0.12,
             glare: 0.55,
             exposure_ev: 0.,
             shadows: true,
@@ -116,6 +117,7 @@ struct View {
     room: [f32; 4],
     bounces: [bounce::Bounce; bounce::COUNT],
     effects: Effects,
+    footprint: [f32; 4],
 }
 
 #[repr(C)]
@@ -251,7 +253,7 @@ pub struct Target {
     post: post::Pyramid,
     msaa: wgpu::TextureView,
     material: wgpu::TextureView,
-    material_msaa: wgpu::TextureView,
+    normals: wgpu::TextureView,
     reflected: wgpu::TextureView,
     wash: wgpu::TextureView,
     mirror_depth: wgpu::TextureView,
@@ -301,8 +303,8 @@ impl Target {
             view,
             depth,
             msaa,
-            material: make(COLOR, wgpu::TextureUsages::TEXTURE_BINDING, 1).create_view(&Default::default()),
-            material_msaa: make(COLOR, wgpu::TextureUsages::empty(), SAMPLES).create_view(&Default::default()),
+            material: make(COLOR, wgpu::TextureUsages::TEXTURE_BINDING, SAMPLES).create_view(&Default::default()),
+            normals: make(COLOR, wgpu::TextureUsages::TEXTURE_BINDING, SAMPLES).create_view(&Default::default()),
             scene,
             reflected,
             wash: half_size(HDR, wgpu::TextureUsages::TEXTURE_BINDING),
@@ -349,6 +351,7 @@ pub struct Renderer {
     /// Height in mm of the horizontal stage surface. Defaults to the grid floor.
     pub deck: Option<f32>,
     shadows: shadow::Maps,
+    footprint: deck::Deck,
     mirror_view: wgpu::Buffer,
     mirror_group: wgpu::BindGroup,
     mirror_mesh: wgpu::RenderPipeline,
@@ -401,7 +404,20 @@ impl Renderer {
         (self.pictures, self.picture_array) = material::upload(device, queue, &self.picture_layout, pixels);
     }
 
+    pub fn set_deck(&mut self, queue: &wgpu::Queue, z: Option<f32>, triangles: impl Iterator<Item = [Vec3; 3]>) {
+        self.deck = z;
+        self.footprint.update(queue, triangles, z);
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::with_shadows(device, queue, 24, 512)
+    }
+
+    pub fn offline(device: &wgpu::Device, queue: &wgpu::Queue, maximum: bool) -> Self {
+        Self::with_shadows(device, queue, 64, if maximum { 1024 } else { 512 })
+    }
+
+    fn with_shadows(device: &wgpu::Device, queue: &wgpu::Queue, layers: usize, resolution: u32) -> Self {
         use wgpu::*;
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("lighting"),
@@ -417,7 +433,8 @@ impl Renderer {
         };
         let view = make_view();
         let mirror_view = make_view();
-        let shadows = shadow::Maps::new(device);
+        let shadows = shadow::Maps::new(device, layers, resolution);
+        let footprint = deck::Deck::new(device);
         let atlas = device.create_texture(&TextureDescriptor {
             label: Some("gobo masks"),
             size: Extent3d { width: MASK_SIZE, height: MASK_SIZE, depth_or_array_layers: 256 },
@@ -478,6 +495,16 @@ impl Renderer {
                     count: None,
                 },
                 BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
                     binding: 5,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Comparison),
@@ -509,6 +536,10 @@ impl Renderer {
                     },
                     BindGroupEntry { binding: 4, resource: BindingResource::TextureView(&shadows.view) },
                     BindGroupEntry { binding: 5, resource: BindingResource::Sampler(&shadows.sampler) },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::TextureView(&footprint.texture.create_view(&Default::default())),
+                    },
                 ],
             })
         };
@@ -533,9 +564,19 @@ impl Renderer {
                     binding: 2,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
+                        sample_type: TextureSampleType::Float { filterable: false },
                         view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
+                        multisampled: true,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: true,
                     },
                     count: None,
                 },
@@ -583,11 +624,14 @@ impl Renderer {
                 targets[0].as_mut().unwrap().blend = Some(BlendState::ALPHA_BLENDING);
             }
             if !mirror && !composite {
-                targets.push(Some(ColorTargetState {
-                    format: COLOR,
-                    blend: None,
-                    write_mask: if light { ColorWrites::empty() } else { ColorWrites::ALL },
-                }));
+                targets.extend(std::iter::repeat_n(
+                    Some(ColorTargetState {
+                        format: COLOR,
+                        blend: None,
+                        write_mask: if light { ColorWrites::empty() } else { ColorWrites::ALL },
+                    }),
+                    2,
+                ));
             }
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(vs),
@@ -663,6 +707,7 @@ impl Renderer {
             highlight: None,
             deck: None,
             shadows,
+            footprint,
             mirror_view,
             mirror_group,
             mirror_mesh,
@@ -754,6 +799,7 @@ impl Renderer {
             room: [settings.ambient.clamp(0., 1.), settings.fill, settings.flare, 0.],
             bounces: [bounce::Bounce::zeroed(); bounce::COUNT],
             effects: self.effects,
+            footprint: self.footprint.uv,
         };
         let mut poses = Vec::new();
         let mut finishes = Vec::new();
@@ -849,7 +895,9 @@ impl Renderer {
                         light.direction_slope[3] = slope;
                         // Smooth wide emission has no visible cone wall. Only
                         // spill and a short-range glow need a projection proxy.
-                        if lights[start..].iter_mut().rev().any(|l| l.merge_flood(&light)) {
+                        if self.effects.counts[2] < 2.
+                            && lights[start..].iter_mut().rev().any(|l| l.merge_flood(&light))
+                        {
                             continue;
                         }
                     }
@@ -857,6 +905,7 @@ impl Renderer {
                     lights.push(light);
                 }
                 if settings.mode != Mode::Focus
+                    && self.effects.counts[2] < 2.
                     && let Some(wash) = Light::compact_wash(&lights[start..])
                 {
                     lights[start] = wash;
@@ -885,8 +934,17 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&Default::default());
         // Projectors share the spotlight depth atlas, but contribute no
         // additional light cone. Reserve a square frustum enclosing the image.
-        let physical = lights.len();
         let projectors = view.effects.counts[0] as usize;
+        // Offline renders reuse a bounded depth array in successive additive
+        // passes. Keep projectors in the first batch for the material pass.
+        let capacity = self.shadows.capacity();
+        let physical = if self.effects.counts[2] > 0. && settings.shadows && project && !poses.is_empty() {
+            lights.len().min(capacity - projectors)
+        } else {
+            lights.len()
+        };
+        let mut overflow = lights.split_off(physical);
+        let overflow_owners = owners.split_off(physical);
         for projector in view.effects.projectors.iter_mut().take(projectors) {
             projector[2][3] = -1.;
             let right = Vec4::from_array(projector[1]).truncate();
@@ -969,10 +1027,16 @@ impl Renderer {
                     },
                 }),
                 Some(RenderPassColorAttachment {
-                    view: &target.material_msaa,
-                    resolve_target: Some(&target.material),
+                    view: &target.material,
+                    resolve_target: None,
                     depth_slice: None,
-                    ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Discard },
+                    ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store },
+                }),
+                Some(RenderPassColorAttachment {
+                    view: &target.normals,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store },
                 }),
             ];
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -1026,19 +1090,21 @@ impl Renderer {
         }
         let scatter = (project || (settings.mode == Mode::Studio && hazy)) && projected > 0;
         let contact = project && settings.mode == Mode::Studio && settings.shadows && settings.ambient > 0.;
+        let inputs = |secondary: &wgpu::TextureView| {
+            use wgpu::*;
+            device.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &self.depth_layout,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&target.depth) },
+                    BindGroupEntry { binding: 1, resource: BindingResource::TextureView(secondary) },
+                    BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&target.material) },
+                    BindGroupEntry { binding: 4, resource: BindingResource::TextureView(&target.normals) },
+                ],
+            })
+        };
         if scatter || reflect || contact || local_fog {
             use wgpu::*;
-            let inputs = |secondary: &TextureView| {
-                device.create_bind_group(&BindGroupDescriptor {
-                    label: None,
-                    layout: &self.depth_layout,
-                    entries: &[
-                        BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&target.depth) },
-                        BindGroupEntry { binding: 1, resource: BindingResource::TextureView(secondary) },
-                        BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&target.material) },
-                    ],
-                })
-            };
             let depth = inputs(&target.reflected);
             let wash = full < projected;
             let resolved = wash.then(|| inputs(&target.wash));
@@ -1081,7 +1147,7 @@ impl Renderer {
                 pass.set_pipeline(&self.mist);
                 pass.draw(0..3, 0..1);
             }
-            if reflect {
+            if reflect && overflow.is_empty() {
                 pass.set_pipeline(&self.reflection);
                 pass.draw(0..3, 0..1);
             }
@@ -1095,6 +1161,70 @@ impl Renderer {
             if let Some(composite) = &resolved {
                 pass.set_pipeline(&self.resolve_wash);
                 pass.set_bind_group(1, composite, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        // A submission boundary makes the previous draws consume their
+        // matrices before queue.write_buffer reuses the same layer uniforms.
+        let chunks = overflow.chunks_mut(capacity).zip(overflow_owners.chunks(capacity));
+        let count = chunks.len();
+        for (index, (chunk, ids)) in chunks.enumerate() {
+            use wgpu::*;
+            queue.submit([encoder.finish()]);
+            encoder = device.create_command_encoder(&Default::default());
+            self.shadows.render(
+                &mut encoder,
+                queue,
+                settings.mode,
+                shadow::ShadowDraw {
+                    batches,
+                    poses: &poses,
+                    transforms: self.transforms.0.as_ref().unwrap(),
+                    lights: chunk,
+                    owners: ids,
+                },
+            );
+            self.lights.upload(device, queue, bytemuck::cast_slice(chunk));
+            if reflect && hazy {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("additional reflected lights"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &target.reflected,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &target.mirror_depth,
+                        depth_ops: Some(Operations { load: LoadOp::Load, store: StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_bind_group(0, &self.mirror_group, &[]);
+                pass.set_pipeline(&self.mirror_light);
+                pass.set_vertex_buffer(0, self.lights.0.as_ref().unwrap().slice(..));
+                pass.draw(0..240, 0..chunk.len() as u32);
+            }
+            let depth = inputs(&target.reflected);
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("additional offline lights"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &target.scene,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.group, &[]);
+            pass.set_bind_group(1, &depth, &[]);
+            pass.set_pipeline(&self.volume);
+            pass.set_vertex_buffer(0, self.lights.0.as_ref().unwrap().slice(..));
+            pass.draw(0..240, 0..chunk.len() as u32);
+            pass.draw(252..492, 0..chunk.len() as u32);
+            if reflect && index + 1 == count {
+                pass.set_pipeline(&self.reflection);
                 pass.draw(0..3, 0..1);
             }
         }

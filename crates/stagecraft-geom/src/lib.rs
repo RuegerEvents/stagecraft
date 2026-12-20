@@ -56,6 +56,7 @@ pub fn install() {
         if m.is_empty() {
             return None;
         }
-        Some(stagecraft_core::mvr::ExportMesh { positions: m.positions, normals: m.normals, indices: m.indices })
+        let tint = obj.attrs.get("model.color").and_then(|s| stagecraft_core::model::parse_color(s)).or(m.tint);
+        Some(stagecraft_core::mvr::ExportMesh { tint, positions: m.positions, normals: m.normals, indices: m.indices })
     }));
 }

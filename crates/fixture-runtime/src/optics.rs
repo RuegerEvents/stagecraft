@@ -17,8 +17,8 @@ pub struct WheelSpin {
 pub(crate) struct Slot {
     pub start: u32,
     pub name: String,
-    color: Option<Vec3>,
-    mask: Option<Mask>,
+    pub(crate) color: Option<Vec3>,
+    pub(crate) mask: Option<Mask>,
     prism: Option<Arc<[Facet]>>,
     wheel: Option<Arc<[Option<Mask>]>>,
 }
@@ -190,6 +190,7 @@ pub(crate) struct Optics {
     pub wheels: [Option<WheelSpin>; 2],
     pub frost: f32,
     ctc: Option<f32>,
+    rgb_mix: Option<f32>,
 }
 
 impl Default for Optics {
@@ -210,6 +211,7 @@ impl Default for Optics {
             wheels: [None, None],
             frost: 0.,
             ctc: None,
+            rgb_mix: None,
         }
     }
 }
@@ -222,6 +224,7 @@ pub(crate) fn linear(a: &str) -> bool {
     matches!(
         a,
         "Dimmer"
+            | "CctRgbCrossfade"
             | "ColorAdd_R"
             | "ColorAdd_G"
             | "ColorAdd_B"
@@ -303,6 +306,7 @@ impl Optics {
             "HSB_Hue" => self.hsb.get_or_insert([0., 0.])[0] = v,
             "HSB_Saturation" => self.hsb.get_or_insert([0., 0.])[1] = level,
             "HSB_Brightness" => self.gain *= level,
+            "CctRgbCrossfade" => self.rgb_mix = Some(level),
             "CTC" if v >= 1000. => self.ctc = Some(v),
             "Frost" | "Frost1" | "Frost2" => self.frost = self.frost.max(level),
             "Prism1" => self.prism = slot.and_then(|s| s.prism.clone()),
@@ -360,7 +364,8 @@ impl Optics {
         let k = self
             .ctc
             .or_else(|| (self.additive.is_none() && self.hsb.is_none() && native_k >= 1000.).then_some(native_k));
-        self.color() * k.map_or(Vec3::ONE, temperature)
+        let white = k.map_or(Vec3::ONE, temperature);
+        if let Some(mix) = self.rgb_mix { (white * self.filter).lerp(self.color(), mix) } else { self.color() * white }
     }
 
     pub fn inherit(&mut self, parent: &Self) {
@@ -380,6 +385,7 @@ impl Optics {
             self.filter *= parent.color();
         }
         self.ctc = self.ctc.or(parent.ctc);
+        self.rgb_mix = self.rgb_mix.or(parent.rgb_mix);
         self.frost = self.frost.max(parent.frost);
         if self.prism.is_none() {
             self.prism = parent.prism.clone();

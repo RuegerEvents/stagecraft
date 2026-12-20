@@ -31,6 +31,9 @@ pub(crate) struct Common {
     pub tags: Vec<String>,
     /// Attach to this object. Positions are then relative to it.
     pub parent: Option<Id>,
+    /// Place the new object in its parent’s active variant, if any. Default false.
+    #[serde(default)]
+    pub inherit_variant: bool,
 }
 
 pub(crate) fn insert(
@@ -63,7 +66,14 @@ pub(crate) fn insert(
         sketch: None,
     };
     let id = o.id;
-    ctx.doc_mut().objects.insert(id, o);
+    let doc = ctx.doc_mut();
+    if c.inherit_variant
+        && let Some(parent) = o.parent
+        && let Some(group) = doc.variants.groups.values_mut().find(|g| g.members.contains(&parent))
+    {
+        group.members.insert(id);
+    }
+    doc.objects.insert(id, o);
     Ok(json!({ "id": id }))
 }
 
@@ -125,7 +135,13 @@ fn wall(ctx: &mut Ctx, a: WallArgs) -> CmdResult {
     positive("height", a.height)?;
     positive("thickness", a.thickness)?;
     let p = Placement { position: [0.0, 0.0, a.z], ..Default::default() };
-    insert(ctx, a.common, "Wall", p, ObjectKind::Wall { path: a.path, height: a.height, thickness: a.thickness, openings: Vec::new() })
+    insert(
+        ctx,
+        a.common,
+        "Wall",
+        p,
+        ObjectKind::Wall { path: a.path, height: a.height, thickness: a.thickness, openings: Vec::new() },
+    )
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -273,7 +289,9 @@ fn truss_update(ctx: &mut Ctx, a: TrussUpdateArgs) -> CmdResult {
     // A portal, batten, curtain or truss piece that follows a sketch line keeps the
     // line's length and position.
     crate::sketch::sync_objects(ctx.doc_mut(), &[a.id]);
-    Ok(json!(ctx.doc().objects[&a.id].kind))
+    let result = json!(ctx.doc().objects[&a.id].kind);
+    crate::mounts::refresh(ctx.doc_mut(), a.id);
+    Ok(result)
 }
 
 /// The object, mutable, after checking it is of type `ty`.

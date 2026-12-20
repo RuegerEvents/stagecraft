@@ -85,6 +85,12 @@ fn parts_of(obj: &Object) -> &[ModelPart] {
 
 /// The model's mesh in its local frame (cached).
 pub fn mesh_arc(doc: &Document, obj: &Object) -> Arc<Mesh> {
+    if let Some(a) = stagecraft_core::array::spec(obj) {
+        return Arc::new(super::array::mesh(&a));
+    }
+    if let Some((p, size)) = stagecraft_core::props::spec(obj) {
+        return Arc::new(super::props::mesh(p, size));
+    }
     let parts = parts_of(obj);
     let key = parts_key(parts);
     if let Some(m) = cache().lock().ok().and_then(|c| c.meshes.get(&key).cloned()) {
@@ -226,6 +232,12 @@ fn outline(doc: &Document, obj: &Object) -> Arc<Vec<Vec<Vec3>>> {
 }
 
 pub fn plan(doc: &Document, w: &DAffine3, obj: &Object, _style: &PlanStyle) -> Vec<PlanPrim> {
+    if let Some(a) = stagecraft_core::array::spec(obj) {
+        return super::array::plan(w, &a);
+    }
+    if let Some((p, size)) = stagecraft_core::props::spec(obj) {
+        return super::props::plan(w, p, size);
+    }
     // Only turned about z (or not at all): the cached top view still holds.
     let up = w.matrix3 * DVec3::Z;
     if (up - DVec3::Z).length() < 1e-6 {

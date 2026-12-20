@@ -28,6 +28,7 @@ pub fn visible_ids(doc: &Document, ui: &UiState) -> Vec<Id> {
 #[derive(Default)]
 pub struct PlanCache {
     rev: Option<PlanRev>,
+    loads: Option<(Camera, Vec<Id>, Vec<stagecraft_sheet::Prim>)>,
     prims: std::collections::HashMap<Id, Vec<PlanPrim>>,
 }
 
@@ -58,6 +59,7 @@ impl PlanCache {
             return;
         }
         self.prims.clear();
+        self.loads = None;
         self.rev = Some(PlanRev { doc: doc.clone(), style: style.clone() });
     }
 
@@ -162,6 +164,20 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         draw_labels(&painter, &s.ui.camera, &pal, doc, &ids, t);
     }
 
+    if s.ui.loads {
+        let cam = &s.ui.camera;
+        let k = cam.scale / LABEL_PX_PER_MM;
+        let map = |[x, y]: [f64; 2]| [x * k, y * k];
+        let frame = [map(cam.to_world(cam.rect.left_bottom())), map(cam.to_world(cam.rect.right_top()))];
+        let cached = &mut s.ui.plan.loads;
+        if cached.as_ref().is_none_or(|(camera, visible, _)| camera != cam || *visible != ids) {
+            *cached = Some((*cam, ids.clone(), stagecraft_sheet::loads::annotations(doc, &ids, frame, map)));
+        }
+        let paper = crate::sheets::PaperCam { center: map(cam.center), scale: LABEL_PX_PER_MM, rect: cam.rect };
+        if let Some((_, _, prims)) = cached {
+            crate::sheets::paint_prims(&painter, &paper, prims);
+        }
+    }
     crate::fixturecraft::context(s, &resp, hover);
     crate::tools::interact(ui, &resp, s, &ids, &style);
     crate::tools::draw_overlay(ui, &painter, s, &pal, &style);

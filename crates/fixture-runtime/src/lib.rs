@@ -109,6 +109,60 @@ impl Channel {
         self.physical(raw).map_or(&self.patch.attribute, |p| p.0)
     }
 
+    /// Only expose one continuous, unambiguous physical scale.
+    pub fn physical_scale(&self) -> Option<(f32, f32)> {
+        let [r] = self.ranges.as_slice() else { return None };
+        (r.gate.is_none()
+            && r.first == 0
+            && r.last == self.max
+            && r.from.is_finite()
+            && r.to.is_finite()
+            && r.from != r.to)
+            .then_some((r.from, r.to))
+    }
+
+    pub fn cct_rgb_mix(&self) -> bool {
+        self.ranges.len() == 1 && self.ranges[0].attribute == "CctRgbCrossfade"
+    }
+
+    /// Stationary wheel slots only, excluding shake, rotation and spin.
+    pub fn gobo_slots(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.ranges.iter().filter(|r| matches!(r.attribute.as_str(), "Gobo1" | "Gobo2")).flat_map(|r| {
+            r.slots
+                .iter()
+                .filter(|s| !s.name.trim().is_empty())
+                .map(move |s| (s.start.clamp(r.first, r.last), s.name.as_str()))
+        })
+    }
+
+    /// The same transmission mask that is projected by the renderer.
+    pub fn gobo_mask(&self, raw: u32) -> Option<&Mask> {
+        self.physical(raw)?.2?.mask.as_ref()
+    }
+
+    /// Discrete colour-wheel positions, excluding wheel spin and indexing ranges.
+    pub fn color_slots(&self) -> impl Iterator<Item = (u32, &str, Vec3)> {
+        self.ranges.iter().filter(|r| r.attribute == "Color1" || r.attribute == "Color2").flat_map(|r| {
+            r.slots
+                .iter()
+                .filter_map(move |s| s.color.map(|color| (s.start.clamp(r.first, r.last), s.name.as_str(), color)))
+        })
+    }
+
+    /// Find a steady shutter level without passing through a strobe range.
+    pub fn shutter_level(&self, open: bool) -> Option<u32> {
+        let target = if open { 1. } else { 0. };
+        self.ranges.iter().filter(|r| r.attribute == "Shutter1").find_map(|r| {
+            if r.from == target {
+                Some(r.first)
+            } else if r.to == target {
+                Some(r.last)
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn slot_name(&self, raw: u32) -> Option<&str> {
         self.physical(raw)?.2.map(|s| s.name.as_str()).filter(|name| !name.trim().is_empty())
     }
@@ -342,6 +396,21 @@ impl Runtime {
                         (from, to)
                     };
                     let slots = optics::slots(gdtf, f, width, &mut masks, &mut warnings);
+                    // Some fixtures declare a zero physical range but label both endpoints.
+                    // Only treat a mixer as continuous if its channel sets identify them.
+                    let endpoint = |label: &str, raw| {
+                        f.sets
+                            .iter()
+                            .any(|set| set.name.eq_ignore_ascii_case(label) && dmx(&set.dmx_from, width) == Some(raw))
+                    };
+                    let (attribute, from, to) = if attribute == "ColorMixMode"
+                        && endpoint("Full CCT", 0)
+                        && endpoint("Full RGB", max_value(width))
+                    {
+                        ("CctRgbCrossfade".to_owned(), 0., 1.)
+                    } else {
+                        (attribute.clone(), from, to)
+                    };
                     ranges.push(Range {
                         gate,
                         first,

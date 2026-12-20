@@ -16,6 +16,7 @@ pub mod glb;
 pub mod link;
 mod matrix;
 mod model;
+pub mod optics;
 mod read;
 mod scene;
 mod values;

@@ -348,6 +348,14 @@ pub fn options_row(ui: &mut Ui, s: &mut Studio) {
 
 /// What the active tool expects next ("Wall: next corner …"), for the status bar.
 pub fn prompt(s: &Studio) -> String {
+    if s.ui.view == View::ThreeD {
+        return t(match s.ui.tool {
+            crate::state::Tool::Rotate => "hint.3d_rotate",
+            crate::state::Tool::Move => "hint.3d_move",
+            _ => "hint.3d",
+        })
+        .into();
+    }
     if s.ui.view == View::Sheets {
         return format!("{}: {}", t("view.sheets"), t("hint.sheets"));
     }
@@ -501,17 +509,23 @@ fn toggles(ui: &mut Ui, s: &mut Studio, c: &Tokens) {
         crate::state::ThemePref::Light => t("theme.light"),
         crate::state::ThemePref::Dark => t("theme.dark"),
     };
+    let sheet = if s.ui.view == View::Sheets { crate::sheets::current(s.engine.doc(), &s.ui.sheets) } else { None };
+    let loads = sheet.map_or(s.ui.loads, |id| s.engine.doc().sheets[&id].loads);
     // Right to left: the theme ends the row.
-    let items: [(&'static str, &str, bool, String); 6] = [
+    let items: [(&'static str, &str, bool, String); 7] = [
         ("sun-moon", "Toggle theme", false, tf("toggle.theme", &[("theme", &theme_label)])),
         ("spline", "Toggle constraint colours", s.ui.sketch.colours, t("toggle.colours").to_owned()),
         ("waypoints", "Toggle sketch", s.ui.sketch.show, t("toggle.sketch").to_owned()),
         ("truss", "Toggle truss snap", snap.truss, t("toggle.truss").to_owned()),
         ("magnet", "Toggle object snap", snap.endpoints || snap.midpoints, t("toggle.objects").to_owned()),
         ("grid", "Toggle grid snap", snap.grid.is_some(), t("toggle.grid").to_owned()),
+        ("weight", "Toggle load labels", loads, t("toggle.loads").to_owned()),
     ];
     let mut hit = None;
     for (i, (ic, name, on, tip)) in items.iter().enumerate() {
+        if i == 6 && !s.ui.view.shows_plan() && sheet.is_none() {
+            continue;
+        }
         let size = vec2(22.0, 18.0);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(Role::CheckBox, true, *on, *name));
@@ -544,6 +558,8 @@ fn toggles(ui: &mut Ui, s: &mut Studio, c: &Tokens) {
         }
         1 => s.run("ui.sketch", json!({ "colours": !s.ui.sketch.colours })),
         2 => s.run("ui.sketch", json!({ "show": !s.ui.sketch.show })),
+        6 if let Some(sheet) = sheet => s.run("sheet.update", json!({"sheet":sheet,"loads":!loads})),
+        6 => s.run("ui.loads", json!({"visible":!s.ui.loads})),
         3 => s.run("ui.set_snap", json!({ "truss": !snap.truss })),
         4 => {
             let on = !(snap.endpoints || snap.midpoints);

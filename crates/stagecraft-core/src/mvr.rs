@@ -33,6 +33,7 @@ pub struct ExportMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
+    pub tint: Option<[u8; 3]>,
 }
 
 pub type Mesher = dyn Fn(&Document, &Object) -> Option<ExportMesh> + Send + Sync;
@@ -91,6 +92,7 @@ struct Report {
 }
 
 struct Importer<'m> {
+    zooms: BTreeMap<Uuid, mvr::optics::ManualZoom>,
     mvr: &'m mvr::Mvr,
     gdtf_keys: HashMap<String, Option<String>>,
     class_tags: HashMap<Uuid, Id>,
@@ -389,6 +391,13 @@ impl<'m> Importer<'m> {
 
     fn fixture(&mut self, ctx: &mut Ctx, mo: &mvr::Object, mut o: Object) -> Object {
         let key = mo.gdtf_spec.as_deref().filter(|s| !s.trim().is_empty()).and_then(|s| self.gdtf(ctx, s));
+        let zoom = self.zooms.get(&mo.uuid);
+        if let (Some(key), Some(zoom)) = (&key, zoom)
+            && let Some(t) = ctx.doc_mut().fixture_types.get_mut(key)
+            && t.zoom_range().is_none()
+        {
+            t.manual_zoom_range = Some(zoom.range);
+        }
         let doc = ctx.doc();
         let t = key.as_ref().and_then(|k| doc.fixture_types.get(k));
         // Exporters trim mode names the GDTF has with trailing spaces, or change case.
@@ -459,6 +468,7 @@ impl<'m> Importer<'m> {
             weight_kg: weight,
             power_w: None,
             battery: None,
+            manual_zoom_deg: self.zooms.get(&mo.uuid).map(|z| z.beam),
         };
         o
     }
@@ -542,6 +552,7 @@ pub fn import(ctx: &mut Ctx, bytes: &[u8], opts: &ImportOptions) -> Result<Value
     let imp = mvr::read_mvr(bytes).map_err(|e| CmdError::invalid(format!("not an MVR file: {e}")))?;
     let stats = imp.mvr.scene.stats();
     let mut im = Importer {
+        zooms: imp.mvr.scene.manual_zooms(),
         mvr: &imp.mvr,
         gdtf_keys: HashMap::new(),
         class_tags: HashMap::new(),
@@ -653,7 +664,7 @@ struct Exporter<'d> {
 
 impl Exporter<'_> {
     fn glb(&mut self, m: &ExportMesh) -> String {
-        let bytes = mvr::glb::write_glb(&m.positions, &m.normals, &m.indices);
+        let bytes = mvr::glb::write_colored_glb(&m.positions, &m.normals, &m.indices, m.tint);
         let hash = crate::asset::hash_hex(&bytes);
         if let Some(n) = self.glbs.get(&hash) {
             return n.clone();
@@ -687,7 +698,11 @@ impl Exporter<'_> {
                 _ => false,
             })
         });
-        if !native {
+        // Parametric catalog models have no source file. Bake their generated mesh.
+        if !native
+            || parts.is_empty()
+            || o.attrs.get("model.color").and_then(|v| crate::model::parse_color(v)).is_some()
+        {
             return self.mesh_geometry(o);
         }
         let mut out = Vec::new();
@@ -789,6 +804,8 @@ pub fn export(doc: &Document) -> Result<(Vec<u8>, Value), CmdError> {
         counts: BTreeMap::new(),
     };
     let mut scene = mvr::Scene::default();
+    let zooms = doc.objects.values().filter_map(|o| Some((o.id, crate::patch::manual_zoom(doc, o)?))).collect();
+    scene.set_manual_zooms(&zooms);
     for t in doc.tags.values() {
         scene.aux.classes.push(mvr::Class { uuid: t.id, name: t.name.clone() });
     }

@@ -41,9 +41,70 @@ pub fn hovered(ui: &Ui, resp: &Response, s: &Studio, ids: &[Id], style: &PlanSty
     })
 }
 
+/// Prefer the pole over the sub directly underneath it in a top view.
+/// An unrelated object in front of a rail must not intercept an array drop.
+fn library_host(s: &Studio, ids: &[Id], point: P2, tol: f64, style: &PlanStyle) -> Option<Id> {
+    use crate::designs::Pending;
+    let doc = s.engine.doc();
+    let pending = s.ui.library.designs.pending.as_ref()?;
+    let compatible = |id: &Id| {
+        let o = &doc.objects[id];
+        match pending {
+            Pending::Array(_) => crate::rigging::host(o),
+            Pending::Prop(key) => stagecraft_core::props::spec(o).is_some_and(|(p, _)| {
+                (*key == "pole" && p.key == "sub")
+                    || (key.starts_with("top") && matches!(p.key, "tripod" | "pole" | "crank"))
+            }),
+            Pending::Assembly(_) => false,
+        }
+    };
+    pick(doc, ids.iter().rev().filter(|id| compatible(id)).copied(), point, tol, style)
+}
 pub fn interact(ui: &mut Ui, resp: &Response, s: &mut Studio, ids: &[Id], style: &PlanStyle) {
     let cam = s.ui.camera;
     let tol = tolerance(&cam);
+    if let Some(item) = resp.dnd_hover_payload::<crate::library_drag::Item>()
+        && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+    {
+        use crate::library_drag::Item;
+        let raw = cam.to_world(pos);
+        let features = Features::collect(s.engine.doc(), ids.iter().copied(), &[]);
+        let cursor = snap(raw, None, false, &features, &s.ui.snap, tol);
+        let [x, y] = cursor.point;
+        let at = cam.to_screen(cursor.point);
+        let stroke = Stroke::new(2., ui.visuals().selection.stroke.color);
+        if matches!(item.as_ref(), Item::Truss(_)) {
+            ui.painter().line_segment([cam.to_screen([x - 1000., y]), cam.to_screen([x + 1000., y])], stroke);
+        }
+        ui.painter().circle_stroke(at, 8., stroke);
+        if resp.dnd_release_payload::<Item>().is_some() {
+            s.ui.set_tool(Tool::Select);
+            s.ui.table.focused = false;
+            match item.as_ref() {
+                Item::Array(_) | Item::Prop(_) | Item::Assembly(_) => {
+                    s.ui.library.designs.pending = Some(match item.as_ref() {
+                        Item::Array(key) => crate::designs::Pending::Array(key),
+                        Item::Prop(key) => crate::designs::Pending::Prop(key),
+                        Item::Assembly(name) => crate::designs::Pending::Assembly(name.clone()),
+                        _ => unreachable!(),
+                    });
+                    let hit = library_host(s, ids, raw, tol, style);
+                    crate::designs::place(s, [x, y, 0.], hit);
+                }
+                Item::Truss(profile) => {
+                    if s.run("ui.set_tool_options", json!({"truss_profile":profile})).is_ok() {
+                        create_truss(s, [x - 1000., y], [x + 1000., y]);
+                    }
+                }
+                Item::Fixture(key) => {
+                    if s.run("ui.set_tool_options", json!({"fixture_type":key})).is_ok() {
+                        place_fixture(s, ids, raw, cursor, tol);
+                    }
+                }
+            }
+        }
+        return;
+    }
     let shift = ui.input(|i| i.modifiers.shift);
     let pointer = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
     let raw = pointer.map(|p| cam.to_world(p));
@@ -70,6 +131,20 @@ pub fn interact(ui: &mut Ui, resp: &Response, s: &mut Studio, ids: &[Id], style:
 
     if resp.clicked() || resp.drag_started() {
         s.ui.table.focused = false;
+    }
+    if s.ui.library.designs.pending.is_some() {
+        if ui.input(|i| i.key_pressed(Key::Escape)) || resp.secondary_clicked() {
+            s.ui.library.designs.pending = None;
+        } else if let Some(cursor) = s.ui.gesture.cursor {
+            let at = cam.to_screen(cursor.point);
+            ui.painter().circle_stroke(at, 8.0, Stroke::new(2.0, ui.visuals().selection.stroke.color));
+            if resp.clicked_by(PointerButton::Primary) {
+                let [x, y] = cursor.point;
+                let hit = library_host(s, ids, raw.unwrap_or(cursor.point), tol, style);
+                crate::designs::place(s, [x, y, 0.0], hit);
+            }
+        }
+        return;
     }
     keyboard(ui, s);
 
@@ -707,6 +782,18 @@ pub const PIPE_HANG: f64 = 60.0;
 /// layer.
 fn place_fixture(s: &mut Studio, ids: &[Id], raw: P2, cursor: Snapped, tol: f64) {
     let doc = s.engine.doc();
+    let stand = pick(
+        doc,
+        ids.iter().copied().filter(|id| {
+            doc.objects
+                .get(id)
+                .and_then(stagecraft_core::props::spec)
+                .is_some_and(|(p, _)| matches!(p.key, "tbar" | "crank"))
+        }),
+        raw,
+        tol,
+        &PlanStyle::default(),
+    );
     let args = match truss_at(doc, ids.iter().copied(), raw, tol) {
         Some(hit) => {
             let length = match &doc.objects[&hit.id].kind {
@@ -729,6 +816,15 @@ fn place_fixture(s: &mut Studio, ids: &[Id], raw: P2, cursor: Snapped, tol: f64)
             let top = stagecraft_geom::kinds::stage::support_top(&doc.objects[&sp]);
             json!({ "parent": sp, "position": [0.0, 0.0, top], "rotation": [180.0, 0.0, 0.0] })
         }
+        None if let Some(id) = stand => {
+            let (preset, [width, _, height]) = stagecraft_core::props::spec(&doc.objects[&id]).unwrap();
+            if preset.key == "tbar" {
+                let x = local_on(s, id, raw).x.clamp(-width / 2., width / 2.);
+                json!({"parent":id,"position":[x,0.,height-19.]})
+            } else {
+                json!({"parent":id,"position":[0.,0.,height],"rotation":[180.,0.,0.]})
+            }
+        }
         // Standing on the floor: turned over, GDTF style (fixtures hang from their origin).
         None => json!({
             "position": [cursor.point[0], cursor.point[1], 0.0],
@@ -744,6 +840,7 @@ fn place_fixture(s: &mut Studio, ids: &[Id], raw: P2, cursor: Snapped, tol: f64)
             args["mode"] = json!(o.fixture_mode);
         }
     }
+    args["inherit_variant"] = json!(true);
     created(s, "fixture.create", args, "tool.fixture");
 }
 
@@ -973,6 +1070,14 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
         }
     };
 
+    let allowed = |d: P2| -> P2 {
+        if let [id] = s.engine.selection() {
+            let [x, y, _] = stagecraft_core::mounts::constrain_delta(doc, *id, [d[0], d[1], 0.]);
+            [x, y]
+        } else {
+            d
+        }
+    };
     match (&g.drag, cursor) {
         (Some(Drag::Box { from }), _) => {
             if let Some(raw) = ui.input(|i| i.pointer.hover_pos()).map(|q| cam.to_world(q)) {
@@ -984,7 +1089,8 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
             }
         }
         (Some(Drag::Move { from, .. }), Some(c)) => {
-            let d = math::sub(c, *from);
+            let d = allowed(math::sub(c, *from));
+            let c = math::add(*from, d);
             sel_prims(&|q| q.translated(d));
             p.line_segment([cam.to_screen(*from), cam.to_screen(c)], thin);
             length_label(p, cam, pal, *from, c, &crate::lengths::of(s));
@@ -1071,7 +1177,8 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
             }
         }
         (Tool::Move, Some(c)) if !pts.is_empty() => {
-            let d = math::sub(c, pts[0]);
+            let d = allowed(math::sub(c, pts[0]));
+            let c = math::add(pts[0], d);
             sel_prims(&|q| q.translated(d));
             p.line_segment([cam.to_screen(pts[0]), cam.to_screen(c)], thin);
         }
@@ -1100,6 +1207,7 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
                 weight_kg: None,
                 power_w: None,
                 battery: None,
+                manual_zoom_deg: None,
             };
             ghosts(ghost_in(s.engine.doc(), kind, placement, style));
         }

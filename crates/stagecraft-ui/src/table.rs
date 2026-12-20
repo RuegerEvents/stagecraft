@@ -376,9 +376,10 @@ pub fn problem_text(doc: &Document, problems: &[stagecraft_core::patch::Problem]
     for p in problems {
         match p {
             Problem::Overlap { with: w } => {
-                let name = match doc.objects.get(w).map(|o| &o.kind) {
+                let fixture = doc.objects.get(w).or_else(|| stagecraft_core::patch::reserved(doc).find(|o| o.id == *w));
+                let name = match fixture.map(|o| &o.kind) {
                     Some(ObjectKind::Fixture { fid: Some(f), .. }) => f.to_string(),
-                    _ => doc.objects.get(w).map(|o| o.name.clone()).unwrap_or_default(),
+                    _ => fixture.map(|o| o.name.clone()).unwrap_or_default(),
                 };
                 if !with.contains(&name) {
                     with.push(name);
@@ -462,6 +463,10 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
 
 /// Run steps as one undo step.
 fn apply(s: &mut Studio, steps: Vec<Value>) {
+    if crate::designs::ask_scope(s, &steps) {
+        s.ui.library.designs.replace = steps;
+        return;
+    }
     match steps.len() {
         0 => {}
         1 => {

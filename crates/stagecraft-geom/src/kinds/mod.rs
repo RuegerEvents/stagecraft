@@ -2,11 +2,13 @@
 //! match below.
 
 pub mod annot;
+pub mod array;
 pub mod fabric;
 pub mod fixture;
 pub mod floor;
 pub mod model;
 pub mod node;
+mod props;
 pub mod seat;
 pub mod stage;
 pub mod truss;
@@ -202,4 +204,9 @@ pub fn snap_geometry(doc: &Document, obj: &Object) -> (Vec<P2>, Vec<[P2; 2]>) {
         ObjectKind::Note { .. } => (vec![to_plan(&w, [0.0; 3])], Vec::new()),
         ObjectKind::WingSet { .. } | ObjectKind::TrussRun { .. } | ObjectKind::Group { .. } => Default::default(),
     }
+}
+
+/// Local library geometry for the preset browser.
+pub fn preset_mesh(p: &stagecraft_core::props::Preset) -> Mesh {
+    props::mesh(p, p.size)
 }

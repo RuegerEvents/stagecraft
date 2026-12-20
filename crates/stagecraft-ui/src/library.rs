@@ -140,17 +140,19 @@ impl stagecraft_core::share::ShareProvider for ShareCommands {
     ) -> Result<Vec<stagecraft_core::share::ShareHit>, String> {
         let list = self.0.lock().unwrap_or_else(|e| e.into_inner()).list(refresh)?;
         let latest: std::collections::HashSet<u64> = share::latest_revisions(&list).iter().map(|e| e.rid).collect();
-        Ok(share::search(&list, query).into_iter().filter(|e| !latest_only || latest.contains(&e.rid)).map(hit).collect())
+        Ok(share::search(&list, query)
+            .into_iter()
+            .filter(|e| !latest_only || latest.contains(&e.rid))
+            .map(hit)
+            .collect())
     }
 
     fn download(&self, rid: u64) -> Result<(String, Vec<u8>), String> {
         let mut live = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // The name comes from the list entry; without a list the rid names the file.
-        let entry = live
-            .client
-            .cached_list()
-            .and_then(|l| l.into_iter().find(|e| e.rid == rid))
-            .unwrap_or_else(|| ShareEntry { rid, manufacturer: "GDTF Share".into(), fixture: format!("rid {rid}"), ..Default::default() });
+        let entry = live.client.cached_list().and_then(|l| l.into_iter().find(|e| e.rid == rid)).unwrap_or_else(|| {
+            ShareEntry { rid, manufacturer: "GDTF Share".into(), fixture: format!("rid {rid}"), ..Default::default() }
+        });
         let path = live.download(&entry)?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok((file_name(&entry), bytes))
@@ -189,6 +191,7 @@ pub struct Job {
 
 #[derive(Default)]
 pub struct LibraryState {
+    pub(crate) designs: crate::designs::State,
     pub query: String,
     /// Narrows the document's fixture types in the Library panel.
     pub filter: String,
@@ -318,6 +321,7 @@ fn sample(key: &str) -> Object {
             weight_kg: None,
             power_w: None,
             battery: None,
+            manual_zoom_deg: None,
         },
         style: Default::default(),
         attrs: Default::default(),
@@ -377,45 +381,39 @@ fn add_demo_types(s: &mut Studio, files: &[&(&str, &[u8])]) {
 /// (symbol, type, modes, weight, fixtures using it); a click picks the type for the fixture
 /// tool, and the picked type's mode and symbol are set below the list.
 pub fn show(ui: &mut Ui, s: &mut Studio) {
+    crate::designs::library(ui, s);
+}
+pub(crate) fn imports(ui: &mut Ui, s: &mut Studio) {
     let doc = s.engine.doc().clone();
-    ui.horizontal(|ui| {
+    ui.vertical(|ui| {
         let missing: Vec<_> = crate::demo::DEMO_GDTFS
             .iter()
             .filter(|(file, _)| !doc.fixture_types.contains_key(file.trim_end_matches(".gdtf")))
             .collect();
-        let buttons = if missing.is_empty() { 70.0 } else { 180.0 };
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut s.ui.library.filter)
-                .hint_text(t("library.filter_hint"))
-                .desired_width((ui.available_width() - buttons).max(60.0)),
-        );
-        widgets::name(&r, Role::TextInput, "Filter fixture types");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::button(ui, t("library.import"), "Import GDTF").on_hover_text(t("library.import_tip")).clicked()
-            {
-                s.ui.file_request = Some(crate::state::FileRequest::ImportGdtf);
-            }
-            if !missing.is_empty()
-                && widgets::button(ui, t("library.demo"), "Demo fixtures")
-                    .on_hover_text(t("library.demo_tip"))
-                    .clicked()
-            {
-                add_demo_types(s, &missing);
-            }
-        });
+        if widgets::button(ui, t("cmd.app.import_gdtf"), "Import GDTF").on_hover_text(t("library.import_tip")).clicked()
+        {
+            s.ui.file_request = Some(crate::state::FileRequest::ImportGdtf);
+        }
+        if !missing.is_empty()
+            && widgets::button(ui, t("library.demo"), "Demo fixtures").on_hover_text(t("library.demo_tip")).clicked()
+        {
+            add_demo_types(s, &missing);
+        }
     });
-    ui.add_space(4.0);
-    let cols = [
-        Col::fixed("", 28.0),
-        Col::fill(t("library.col_type")),
-        Col::number(t("library.col_modes"), 54.0),
-        Col::number(t("library.col_kg"), 44.0),
-        Col::number(t("library.col_used"), 40.0),
-    ];
-    listview::header(ui, &cols);
-    if doc.fixture_types.is_empty() {
-        ui.label(RichText::new(t("library.empty")).weak());
-        return;
+}
+pub(crate) fn fixtures(ui: &mut Ui, s: &mut Studio) {
+    let doc = s.engine.doc().clone();
+    let wide = ui.available_width() > 320.;
+    let mut cols = vec![Col::fixed("", 48.), Col::fill(t("library.col_type"))];
+    if wide {
+        cols.extend([
+            Col::number(t("library.col_modes"), 54.),
+            Col::number(t("library.col_kg"), 44.),
+            Col::number(t("library.col_used"), 40.),
+        ]);
+    }
+    if wide {
+        listview::header(ui, &cols);
     }
     let used = |key: &str| {
         doc.objects
@@ -440,7 +438,8 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
             listview::group(ui, if ft.manufacturer.is_empty() { t("library.no_maker") } else { &ft.manufacturer });
         }
         let active = s.ui.options.fixture_type == ft.key;
-        let (r, cells, ink) = listview::row(ui, &cols, active, &format!("Fixture type {}", ft.key));
+        let (r, cells, ink) = listview::catalog_row(ui, &cols, active, &format!("Fixture type {}", ft.key));
+        crate::library_drag::source(&r, crate::library_drag::Item::Fixture(ft.key.clone()));
         r.context_menu(|ui| {
             if ui.button(t("cmd.ui.fixturecraft_open")).clicked() {
                 ui.close();
@@ -450,10 +449,12 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         symbol_preview(ui, &doc, &ft.key, cells[0].shrink(2.0), ink);
         let name = if ft.placeholder { tf("library.placeholder_name", &[("name", &ft.name)]) } else { ft.name.clone() };
         listview::cell(ui, cells[1], &name, ink, false);
-        listview::cell_dim(ui, cells[2], &ft.modes.len().to_string(), ink, active, true);
-        let kg = ft.weight_kg.map_or_else(|| "–".to_owned(), crate::lengths::fmt_number);
-        listview::cell_dim(ui, cells[3], &kg, ink, active, true);
-        listview::cell_dim(ui, cells[4], &used(&ft.key).to_string(), ink, active, true);
+        if wide {
+            listview::cell_dim(ui, cells[2], &ft.modes.len().to_string(), ink, active, true);
+            let kg = ft.weight_kg.map_or_else(|| "–".to_owned(), crate::lengths::fmt_number);
+            listview::cell_dim(ui, cells[3], &kg, ink, active, true);
+            listview::cell_dim(ui, cells[4], &used(&ft.key).to_string(), ink, active, true);
+        }
         let placeholder = if ft.placeholder { format!("\n{}", t("library.placeholder_tip")) } else { String::new() };
         if r.on_hover_text(format!(
             "{}{placeholder}\n{}",

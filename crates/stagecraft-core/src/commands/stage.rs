@@ -483,6 +483,7 @@ fn wingset(ctx: &mut Ctx, a: WingSetArgs) -> CmdResult {
         let n = i + 1;
         for (side, sx) in [("left", -leg_x), ("right", leg_x)] {
             let c = Common {
+                inherit_variant: true,
                 name: Some(format!("Leg {n} {side}")),
                 layer: layer.clone(),
                 tags: tags.clone(),
@@ -502,6 +503,7 @@ fn wingset(ctx: &mut Ctx, a: WingSetArgs) -> CmdResult {
             continue;
         }
         let c = Common {
+            inherit_variant: true,
             name: Some(format!("Border {n}")),
             layer: layer.clone(),
             tags: tags.clone(),
@@ -680,7 +682,9 @@ fn batten_update(ctx: &mut Ctx, a: BattenUpdateArgs) -> CmdResult {
     // line's length and position.
     crate::sketch::sync_objects(ctx.doc_mut(), &[a.id]);
     let o = &ctx.doc().objects[&a.id];
-    Ok(json!({ "kind": o.kind, "placement": o.placement }))
+    let result = json!({ "kind": o.kind, "placement": o.placement });
+    crate::mounts::refresh(ctx.doc_mut(), a.id);
+    Ok(result)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -846,7 +850,9 @@ fn platform_update(ctx: &mut Ctx, a: PlatformUpdateArgs) -> CmdResult {
     }
     set(under, a.under);
     *system = sys.map(|s| s.name);
-    Ok(json!(o.kind))
+    let result = json!(o.kind);
+    crate::mounts::refresh(ctx.doc_mut(), a.id);
+    Ok(result)
 }
 
 // ---------------------------------------------------------------- supports, hoists
@@ -922,7 +928,9 @@ fn support_update(ctx: &mut Ctx, a: SupportUpdateArgs) -> CmdResult {
     set(size, a.size);
     set(height, a.height);
     set(weight_kg, a.weight_kg);
-    Ok(json!(o.kind))
+    let result = json!(o.kind);
+    crate::mounts::refresh(ctx.doc_mut(), a.id);
+    Ok(result)
 }
 
 #[derive(Deserialize, JsonSchema)]

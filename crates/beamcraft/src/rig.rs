@@ -23,6 +23,7 @@ pub struct Unit {
     pub layer: String,
     pub patch: Vec<DmxAddress>,
     pub world: Mat4,
+    pub manual_zoom: Option<mvr::optics::ManualZoom>,
     pub hidden: bool,
     // Source identity stays fixed when a user overrides the mode in BeamCraft.
     pub profile: Option<([u8; 32], String)>,
@@ -32,6 +33,20 @@ pub struct Unit {
 }
 
 impl Unit {
+    /// A physical lens setting belongs to the rig, independent of the desk
+    /// frame, live input and look playback. Keep flux unchanged: the renderer
+    /// distributes it over the new beam footprint.
+    pub fn state(&self) -> Option<fixture_runtime::State> {
+        let mut state = self.live.as_ref().or(self.device.as_ref())?.state();
+        if let Some(zoom) = self.manual_zoom {
+            for beam in &mut state.beams {
+                beam.angle_deg = zoom.beam as f32;
+                beam.field_deg = zoom.field() as f32;
+            }
+        }
+        Some(state)
+    }
+
     pub fn address(&self) -> String {
         if self.patch.is_empty() {
             return "Unpatched".into();
@@ -46,7 +61,7 @@ impl Unit {
             .map(|a| json!({"break":a.dmx_break,"universe":a.universe(),"address":a.address()}))
             .collect();
         json!({"uuid":self.uuid.to_string(),"fid":self.fid,"name":self.name,"layer":self.layer,
-            "patch":patch,"world_mm":self.world.to_cols_array(),"mode":self.device.as_ref().map(|d|&d.mode),"issue":self.issue})
+            "manual_zoom_deg":self.manual_zoom.map(|z|z.beam),"patch":patch,"world_mm":self.world.to_cols_array(),"mode":self.device.as_ref().map(|d|&d.mode),"issue":self.issue})
     }
 }
 
@@ -84,6 +99,7 @@ pub struct Session {
     pub source: mvr::Mvr,
     pub hidden: HashSet<Uuid>,
     pub show: crate::show::Show,
+    pub video: crate::video::Job,
     pub title: String,
     pub units: Vec<Unit>,
     pub selected: Option<usize>,
@@ -174,6 +190,7 @@ impl Session {
             next.preview = self.preview;
             next
         };
+        next.video = std::mem::take(&mut self.video);
         next.input.set_path(path);
         next.revision = self.revision + 1;
         let linked = self.linked.is_some();
@@ -191,6 +208,7 @@ impl Session {
     pub fn import_visible(title: String, file: mvr::Import, hidden: &HashSet<Uuid>) -> Self {
         let mut warnings: Vec<_> = file.warnings.iter().map(ToString::to_string).collect();
         let mvr::Mvr { scene, resources, header } = file.mvr;
+        let zooms = scene.manual_zooms();
         let mut types = HashMap::new();
         let mut profiles = HashMap::new();
         let mut units = Vec::new();
@@ -263,6 +281,7 @@ impl Session {
             let mut patch = o.addresses.clone();
             patch.sort_by_key(|a| a.dmx_break);
             units.push(Unit {
+                manual_zoom: zooms.get(&o.uuid).copied(),
                 uuid: o.uuid,
                 name: o.name.clone(),
                 layer: layer.name.clone(),
@@ -359,12 +378,8 @@ impl Session {
         let deck = deck_height(&scenery, (floor + high.z) * 0.5);
         let selected = units.iter().position(|u| u.device.is_some()).or_else(|| (!units.is_empty()).then_some(0));
         Self {
-            show: crate::show::Show {
-                fog: crate::stage::Fog::detect(&units),
-                fade: 1.5,
-                travel: 2.,
-                ..Default::default()
-            },
+            video: Default::default(),
+            show: crate::show::Show { fog: crate::stage::Fog::detect(&units), travel: 2., ..Default::default() },
             source: mvr::Mvr { scene, resources, header },
             hidden: hidden.clone(),
             input: crate::input::Input::new(&units),
@@ -383,7 +398,7 @@ impl Session {
             initial_camera: None,
             focus_requested: false,
             stage_requested: false,
-            preview: Settings { mode: Mode::Live, ..Default::default() },
+            preview: Settings::default(),
         }
     }
 
@@ -407,14 +422,35 @@ impl Session {
     }
 
     pub fn set_mode(&mut self, index: usize, mode: &str) -> Result<(), String> {
-        let unit = self.units.get_mut(index).ok_or("No fixture selected")?;
-        if unit.live.is_some() {
-            return Err("Stop DMX input before changing the mode".into());
+        self.set_modes(&[index], mode)
+    }
+
+    pub fn set_modes(&mut self, indices: &[usize], mode: &str) -> Result<(), String> {
+        // Compile all replacements before touching a single live frame.
+        let mut changes = Vec::new();
+        for &index in indices {
+            let unit = self.units.get(index).ok_or("No fixture selected")?;
+            if unit.live.is_some() {
+                return Err("Stop DMX input before changing the mode".into());
+            }
+            let d = unit.device.as_ref().ok_or("Missing fixture profile")?;
+            if d.mode == mode {
+                continue;
+            }
+            let mut next = d.clone();
+            next.select(mode)?;
+            changes.push((index, next));
         }
-        let d = unit.device.as_mut().ok_or("Missing fixture profile")?;
-        d.select(mode)?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        for (index, d) in changes {
+            self.units[index].device = Some(d);
+            self.units[index].issue =
+                Some("Local mode override. Check the original patch before using this mode.".into());
+        }
+        self.show.looks.cancel();
         self.show.dirty = true;
-        unit.issue = Some("Local mode override. Check the original patch before using this mode.".into());
         self.revision += 1;
         Ok(())
     }
@@ -498,7 +534,10 @@ impl Session {
                 device.preview = self.preview;
                 let mut out = device.execute(name, args)?;
                 self.show.dirty |= name != "fixture_inspect";
-                for (value, b) in out["beams"].as_array_mut().unwrap().iter_mut().zip(device.state().beams) {
+                for (value, b) in out["beams"].as_array_mut().unwrap().iter_mut().zip(unit.state().unwrap().beams) {
+                    value["angle_deg"] = json!(b.angle_deg);
+                    value["field_deg"] = json!(b.field_deg);
+                    value["flux_lm"] = json!(b.flux_lm);
                     value["world_origin_mm"] = json!(unit.world.transform_point3(b.origin).to_array());
                     value["world_direction"] =
                         json!(unit.world.transform_vector3(b.direction).normalize_or_zero().to_array());
@@ -629,4 +668,22 @@ mod tests {
             "files, fixtures, compiled, beams, placed meshes, missing profiles, other errors, fallback modes: {counts:?}"
         );
     }
+}
+
+#[cfg(test)]
+mod finish_tests {
+    use super::*;
+    #[test]
+    fn generated_glb_imports_the_actual_model_finish() {
+        for rgb in [[183, 124, 80], [250, 250, 248], [255, 255, 255], [0, 0, 0]] {
+            let glb =
+                mvr::glb::write_colored_glb(&[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], &[], &[0, 1, 2], Some(rgb));
+            let (_, paint) =
+                read_model("model.glb", &glb, Kind::Wall, &mvr::Resources::default(), &mut Pictures::default())
+                    .unwrap();
+            let color = Color32::from(egui::Rgba::from_rgb(paint[0].color[0], paint[0].color[1], paint[0].color[2]));
+            assert_eq!([color.r(), color.g(), color.b()], rgb);
+        }
+    }
+    use egui::Color32;
 }

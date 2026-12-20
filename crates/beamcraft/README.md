@@ -26,9 +26,26 @@ stop at 128. Haze speed only controls the air.
 Open a project or another rig with **Open…**, Cmd/Ctrl+O or drag and drop. Search by
 fixture name, ID, layer or patch. Click a fixture in the list or near its
 mounting point, then use **Frame selected**. Drag to orbit, right-drag to
-pan and scroll to zoom. **Fit rig** restores the scene overview. **Stage view**
+pan and use the mouse wheel to zoom. On a trackpad, move two fingers to pan the surface under the pointer.
+Pinch to move the camera toward that surface at a fixed field of view.
+**Full screen** (F11) hides the panels and labels. Escape restores the workspace. **Fit rig** restores the scene overview. **Stage view**
 frames the fixtures from audience height. Use **Fixture IDs** to reveal all
 labels, including unresolved fixtures. The selected unit stays marked.
+
+## Fixture controls
+
+Select a row by fixture ID, name or address. Cmd/Ctrl-click toggles rows and
+Shift-click selects a range. Matching fixtures share the single-fixture controls,
+including gobo thumbnails from the profile. Changing DMX mode resets only the
+devices switching modes to their profile defaults. Mixed types share compatible
+dimmer and colour controls. The **Fixture** tab offers a dimmer,
+an RGB wheel or colour-wheel swatches, and the position and optics controls
+available in the current mode. On RGB fixtures without a separate dimmer the
+fader scales the emitters together. Picking a colour replaces the current
+emitter mix, including white and amber. For a profile that declares Full CCT
+and Full RGB endpoints, the picker selects RGB and the CCT control selects
+temperature. **All DMX channels** exposes the original slots. Live input
+remains read-only. Switch to **Scene** for exposure, atmosphere and materials.
 
 ## Show preparation
 
@@ -61,11 +78,32 @@ setup stays local to the machine. Keep private show files out of source control.
   wind vector, expands, then dissipates. The effect estimates plumes and
   does not simulate collisions with scenery or a physical fluid. Focus
   skips volumetric effects.
-- **Project → Export PNG…** renders a clean frame without UI, guides from
-  egui or selection labels. The menu offers HD through 3840 × 2160.
-  Offline quality renders four jittered Studio passes at full resolution
-  with 36 samples along the haze ray. The clock stays fixed across passes.
-  Export and thumbnail generation run synchronously and require a GPU.
+- **Project → Export PNG…** renders a still without UI or selection labels.
+  **Project → Export MP4…** exports a silent H.264 movie using FFmpeg with
+  libx264. Both offer HD through 3840 × 2160. Video needs even dimensions.
+  Keep BeamCraft open until the progress indicator finishes. Cancellation
+  discards the temporary file and preserves any previous output.
+
+### Offline rendering
+
+Choose **Preview** for one pass with the current settings. **Offline** uses
+four full-resolution Studio passes with 36 samples along each haze ray.
+**Maximum** uses 16 passes, 64 haze samples per ray, individual LED projections
+and 1024 × 1024 shadow maps even when preview shadows are off. Both offline
+levels process extra shadow casters in batches. The scene clock stays fixed
+while rendering each frame. PNG defaults to Offline and MP4 to Maximum.
+
+For video, choose a duration (up to 600 seconds) and 1–60 fps. Select stored
+looks and views in playback order. Each track distributes its entries evenly
+across the clip. **Loop tracks** adds a transition back to the first entry
+without duplicating the first frame. Haze, rotating optics and media advance
+on the frame clock and may have different loop periods. Empty tracks keep
+the current levels or camera. Live DMX levels are captured at export start.
+Later console input and edits do not affect the movie.
+
+One video job runs per session. The renderer reuses its GPU resources and
+streams frames to FFmpeg. Rendering can use substantial GPU time. For a live
+show, export afterwards. PNG export and view thumbnails are synchronous.
 
 Images may be local PNGs or JPEGs. Importing movies requires FFmpeg with
 the fd input protocol. A video loops silently at 12 fps for at most 12 s.
@@ -234,7 +272,11 @@ In Live and Studio, open **Surface lighting** for these controls.
 
 - **Shadows** uses a 512 × 512 depth map from each selected light. Focus and Live
   prioritize up to eight of the strongest emitters and Studio up to 24.
-  Other lights still illuminate the scene. The emitting fixture is excluded
+  A challenger must exceed a retained light's power by 25% to displace it.
+  The main horizontal deck also has a permanent 2048 × 2048 footprint made
+  from its triangles. This blocks direct light through the deck even when
+  detailed shadows are off. Holes and edges remain open. Other elevations
+  and vertical scenery still need shadow maps. The emitting fixture is excluded
   from its own map. Opaque meshes cast shadows, including objects outside
   the camera view. Studio also checks light visibility along each haze ray
   and filters receiver shadows. Motion outside a projection can reuse its
@@ -305,6 +347,12 @@ Launch `beamcraft mcp` to run a headless session or `beamcraft --mcp-window`
 for a shared preview on stdio. Place an optional MVR or BeamCraft project path before the command.
 The window closes when the client closes stdin.
 
+Keep the MCP connection open after `render_video`. Query `render_status`
+for `state`, `frames`, `total`, `path` and `error` until the job is
+`completed`, `failed` or `cancelled`. Closing the session cancels the job.
+Output paths default to no overwrite. Use `quality` set to `preview`, `offline`
+or `maximum`. This takes precedence over the legacy PNG flag `offline`.
+
 | Tool | Example arguments |
 | --- | --- |
 | `dmx_status` | `{"universe":2}` |
@@ -318,7 +366,9 @@ The window closes when the client closes stdin.
 | `camera_set` | `{"target":[0,0,2000],"distance":12000,"yaw":-90,"pitch":5,"fov":35}` |
 | `camera_store`, `camera_delete` | `{"name":"Front"}` |
 | `camera_recall` | `{"name":"Front","seconds":2}` |
-| `render_png` | `{"path":"/path/to/frame.png","width":3840,"height":2160,"offline":true}` |
+| `render_png` | `{"path":"/path/to/frame.png","width":3840,"height":2160,"quality":"maximum"}` |
+| `render_video` | `{"path":"/path/to/show.mp4","width":1920,"height":1080,"quality":"maximum","duration":20,"fps":25,"looks":["Opening","Finale"],"cameras":["Front","Side"],"loop":true}` |
+| `render_status`, `render_cancel` | `{}` |
 | `stage_add` | `{"kind":"person","position":[0,0,450],"height":1750}` |
 | `stage_add` | `{"kind":"wall","position":[0,2500,450],"path":"/path/to/clip.mp4"}` |
 | `stage_add` | `{"kind":"projector","position":[0,-3000,4200],"target":[0,0,450],"path":"/path/to/slide.png"}` |

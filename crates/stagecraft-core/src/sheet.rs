@@ -17,6 +17,12 @@ pub mod text;
 /// A drawing sheet.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct Sheet {
+    /// Saved combination for all views on this sheet. None follows the editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combination: Option<String>,
+    /// Show known mass and attachment stations on plan viewports.
+    #[serde(default)]
+    pub loads: bool,
     pub id: Id,
     pub name: String,
     /// Sheet number as printed in the title block, e.g. `L-101`.
@@ -43,6 +49,18 @@ fn yes() -> bool {
 }
 
 impl Sheet {
+    /// Resolve a saved design for drawing, without changing the open design.
+    /// A missing binding (including older files) follows the active selection.
+    pub fn design<'a>(&self, doc: &'a Document) -> std::borrow::Cow<'a, Document> {
+        if let Some(choices) = self.combination.as_ref().and_then(|name| doc.variants.combinations.get(name))
+            && choices.iter().any(|(group, option)| doc.variants.groups.get(group).is_some_and(|g| g.active != *option))
+            && let Ok(copy) = doc.with_variants(choices.clone())
+        {
+            return std::borrow::Cow::Owned(copy);
+        }
+        std::borrow::Cow::Borrowed(doc)
+    }
+
     /// Paper size in mm as oriented.
     pub fn size(&self) -> P2 {
         let [a, b] = self.paper.portrait_size();
@@ -156,6 +174,8 @@ pub enum ViewKind {
         #[serde(default)]
         target: Option<P3>,
     },
+    /// An embedded still, independent of the current scene and GPU.
+    BeautyShot,
     /// A table of the fixtures (FID, type, address, mode, gel …) of the whole document
     /// or of the tags shown.
     FixtureList,
@@ -169,6 +189,7 @@ impl ViewKind {
             ViewKind::Section { .. } => "section",
             ViewKind::PlanFrom3d { .. } => "plan_3d",
             ViewKind::Rendered { .. } => "rendered",
+            ViewKind::BeautyShot => "beauty_shot",
             ViewKind::FixtureList => "fixture_list",
         }
     }
@@ -180,6 +201,9 @@ pub struct Viewport {
     pub id: Id,
     pub name: String,
     pub view: ViewKind,
+    /// Content hash of a PNG/JPEG embedded for this viewport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot_asset: Option<String>,
     /// Scale denominator: 50 = 1:50.
     pub scale: f64,
     /// Part of the view shown, model mm `[min, max]` in view coordinates. `None` = fit
@@ -333,7 +357,7 @@ pub enum TitleItem {
         weight: f64,
     },
     /// Text with placeholders: {project}, {venue}, {venue_address}, {drawn_by},
-    /// {date}, {production_dates}, {scale}, {revision}, {sheet_name}, {sheet_number},
+    /// {date}, {production_dates}, {scale}, {revision}, {sheet_name}, {sheet_number}, {combination},
     /// {sheet_rev}, {company}, {website}, {paper}, {producer}. `{a|b}` takes `b` when `a` is
     /// empty; `{t:key}` is a word from the sheet-text catalog in the document's sheet
     /// language (`{t:production}`, `{t:drawing}`, `{t:scale}` …).
@@ -636,6 +660,8 @@ mod tests {
     #[test]
     fn paper_sizes_turn() {
         let mut s = Sheet {
+            combination: None,
+            loads: false,
             id: Id::nil(),
             name: "x".into(),
             number: "1".into(),

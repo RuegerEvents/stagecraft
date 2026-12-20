@@ -210,6 +210,8 @@ fn register(r: &mut UiRegistry) {
     );
     r.add("ui.set_tag_visible", "Show or hide objects carrying a tag in the views", set_tag_visible);
     r.add("ui.set_active_layer", "Layer that new objects go on", set_active_layer);
+    r.add("ui.array_editor", "Open the selected array editor or close it", array_editor);
+    r.add("ui.loads", "Show or hide mass labels and attachment stations on the plan", loads);
     r.add("ui.set_snap", "Turn snaps on or off and set the grid", set_snap);
     r.add(
         "ui.set_tool_options",
@@ -284,6 +286,7 @@ fn state(c: &mut UiCtx, _: NoArgs) -> CmdResult {
         "panels": crate::dock::PANELS.iter().map(|p| (p, ui.layout.layout().contains(p))).collect::<std::collections::BTreeMap<_, _>>(),
         "hidden_tags": ui.hidden_tags,
         "active_layer": ui.active_layer,
+        "loads":ui.loads,
         "snap": ui.snap,
         "tool_options": ui.options,
         "drawing": ui.gesture.points,
@@ -331,6 +334,30 @@ fn tutorial_json(ui: &UiState) -> Value {
 struct ProjectSettingsArgs {
     /// true opens, false closes; omitted toggles.
     open: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ArrayEditorArgs {
+    /// Optional array object ID. Defaults to the single selected array.
+    id: Option<stagecraft_core::Id>,
+    /// Default true.
+    open: Option<bool>,
+}
+fn array_editor(c: &mut UiCtx, a: ArrayEditorArgs) -> CmdResult {
+    let id = if a.open == Some(false) {
+        None
+    } else {
+        let id =
+            a.id.or_else(|| match c.engine.selection() {
+                [id] => Some(*id),
+                _ => None,
+            })
+            .filter(|id| c.engine.doc().objects.get(id).and_then(stagecraft_core::array::spec).is_some())
+            .ok_or_else(|| CmdError::invalid_args("select a single line array"))?;
+        Some(id)
+    };
+    c.ui.library.designs.array_editor = id;
+    Ok(json!({"id":id,"open":id.is_some()}))
 }
 
 fn project_settings(c: &mut UiCtx, a: ProjectSettingsArgs) -> CmdResult {
@@ -434,6 +461,16 @@ fn sketch_pick(c: &mut UiCtx, a: SketchPickArgs) -> CmdResult {
         c.engine.execute("selection.clear", Value::Null)?;
     }
     Ok(json!({ "layer": layer, "picked": v.picked.iter().map(|i| i.item_ref()).collect::<Vec<_>>() }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LoadArgs {
+    /// Whether to show load labels on the plan.
+    visible: bool,
+}
+fn loads(c: &mut UiCtx, a: LoadArgs) -> CmdResult {
+    c.ui.loads = a.visible;
+    Ok(json!({"visible":a.visible}))
 }
 
 #[derive(Deserialize, JsonSchema)]

@@ -162,6 +162,10 @@ fn model_import(ctx: &mut Ctx, a: ModelArgs) -> CmdResult {
         common.name = Some(stem);
     }
     let mut out = insert(ctx, common, "Model", p, ObjectKind::Model { parts: vec![part], bounds })?;
+    let id: crate::Id = serde_json::from_value(out["id"].clone()).expect("inserted id");
+    if let Some(socket) = crate::props::saved_socket(ctx.doc(), &ctx.doc().objects[&id].kind) {
+        ctx.doc_mut().objects.get_mut(&id).unwrap().attrs.insert("mount.socket".into(), json!(socket).to_string());
+    }
     out["triangles"] = json!(raw.indices.len() / 3);
     out["size"] = json!([bounds[1][0] - bounds[0][0], bounds[1][1] - bounds[0][1], bounds[1][2] - bounds[0][2]]);
     out["scale"] = json!(scale);

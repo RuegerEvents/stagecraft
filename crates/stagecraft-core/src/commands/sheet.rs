@@ -147,10 +147,10 @@ fn sheet_json(doc: &Document, s: &Sheet) -> Value {
     let [w, h] = s.size();
     let tb = TitleBlock::for_sheet(doc, s).name;
     json!({
-        "id": s.id, "name": s.name, "number": s.number, "paper": s.paper.name(),
+        "id": s.id, "name": s.name, "combination": s.combination, "number": s.number, "paper": s.paper.name(),
         "orientation": s.orientation, "size": [w, h], "order": s.order,
         "title_block": if s.show_title_block { Some(tb) } else { None },
-        "legend": s.show_legend,
+        "legend": s.show_legend, "loads":s.loads,
         "viewports": s.viewports.iter().map(|v| json!({
             "id": v.id, "name": v.name, "view": v.view, "scale": format!("1:{}", v.scale),
             "position": v.position, "crop": v.crop,
@@ -178,6 +178,11 @@ fn get(ctx: &mut Ctx, a: SheetRef) -> CmdResult {
 
 #[derive(Deserialize, JsonSchema)]
 struct CreateArgs {
+    /// Show load labels on plans, default false.
+    #[serde(default)]
+    loads: bool,
+    /// Saved combination name. An empty string follows the current design.
+    combination: Option<String>,
     /// Default "Sheet <n>".
     name: Option<String>,
     /// Default: the next free number ("1", "2" …).
@@ -206,6 +211,16 @@ fn title_block_arg(doc: &Document, r: &str) -> Result<(Option<Id>, bool), CmdErr
     Ok(((id != TitleBlock::COMPACT_ID).then_some(id), true))
 }
 
+fn combination(doc: &Document, name: String) -> Result<Option<String>, CmdError> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if !doc.variants.combinations.contains_key(&name) {
+        return Err(CmdError::not_found("combination", name));
+    }
+    Ok(Some(name))
+}
+
 fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
     let doc = ctx.doc();
     let paper = paper_from(a.paper.as_deref().unwrap_or("a3"), a.width, a.height)?;
@@ -219,6 +234,8 @@ fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
     }
     let order = doc.sheets.values().map(|s| s.order + 1).max().unwrap_or(0);
     let s = Sheet {
+        loads: a.loads,
+        combination: combination(doc, a.combination.unwrap_or_default())?,
         id: Uuid::new_v4(),
         name: a.name.unwrap_or_else(|| format!("Sheet {number}")),
         number,
@@ -237,6 +254,10 @@ fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
 
 #[derive(Deserialize, JsonSchema)]
 struct UpdateArgs {
+    /// Show load labels on plans.
+    loads: Option<bool>,
+    /// Saved combination name. An empty string follows the current design.
+    combination: Option<String>,
     /// Sheet id, number or name.
     sheet: String,
     name: Option<String>,
@@ -271,7 +292,14 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
         },
     };
     let tb = a.title_block.as_deref().map(|r| title_block_arg(doc, r)).transpose()?;
+    let binding = a.combination.map(|name| combination(doc, name)).transpose()?;
     let s = ctx.doc_mut().sheets.get_mut(&id).expect("resolved");
+    if let Some(loads) = a.loads {
+        s.loads = loads;
+    }
+    if let Some(name) = binding {
+        s.combination = name;
+    }
     if let Some(v) = a.name {
         s.name = v;
     }
@@ -300,7 +328,11 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
 
 fn delete(ctx: &mut Ctx, a: SheetRef) -> CmdResult {
     let id = resolve_sheet(ctx.doc(), &a.sheet)?;
-    ctx.doc_mut().sheets.remove(&id);
+    let doc = ctx.doc_mut();
+    let removed = doc.sheets.remove(&id).expect("resolved");
+    for hash in removed.viewports.into_iter().filter_map(|v| v.shot_asset) {
+        release_shot(doc, &hash);
+    }
     Ok(json!({}))
 }
 
@@ -371,6 +403,7 @@ impl ViewArg {
             "right" => ViewKind::Elevation { side: Side::Right },
             "plan_3d" => ViewKind::PlanFrom3d { cut: None },
             "rendered" | "3d" => ViewKind::Rendered { eye: None, target: None },
+            "beauty_shot" => ViewKind::BeautyShot,
             "fixture_list" => ViewKind::FixtureList,
             "section_x" => ViewKind::Section { origin: [0.0; 3], normal: [1.0, 0.0, 0.0] },
             "section_y" => ViewKind::Section { origin: [0.0; 3], normal: [0.0, -1.0, 0.0] },
@@ -445,10 +478,12 @@ struct VpCreateArgs {
     /// Sheet id, number or name.
     sheet: String,
     /// What it shows: `plan`, `front`, `back`, `left`, `right`, `section_x`, `section_y`,
-    /// `plan_3d`, `rendered`, `fixture_list`, or a full view object such as
+    /// `plan_3d`, `rendered`, `beauty_shot`, `fixture_list`, or a full view object such as
     /// `{"type":"section","origin":[0,4000,0],"normal":[0,-1,0]}` or
     /// `{"type":"plan_3d","cut":1500}`.
     view: ViewArg,
+    /// For beauty_shot, a PNG or JPEG to embed in the document.
+    image_file: Option<PathBuf>,
     /// Scale denominator: 50 = 1:50. Default 50 (fixture lists ignore it).
     #[serde(default = "d50")]
     scale: f64,
@@ -495,10 +530,55 @@ fn default_name(doc: &Document, v: &ViewKind) -> String {
     crate::sheet::text::view_name(doc.meta.sheet_language, v)
 }
 
+// The same raster may be embedded on several sheets or used as an underlay.
+fn release_shot(doc: &mut Document, hash: &str) {
+    if doc.sheets.values().flat_map(|s| &s.viewports).any(|v| v.shot_asset.as_deref() == Some(hash))
+        || doc.objects.values().any(|o| super::clipboard::object_assets(o).iter().any(|h| h == hash))
+        || doc.fixture_types.values().any(|t| t.asset == hash)
+    {
+        return;
+    }
+    doc.assets.remove(hash);
+}
+
+fn shot_asset(
+    path: Option<PathBuf>,
+    view: ViewKind,
+    existing: Option<&str>,
+) -> Result<Option<crate::asset::Asset>, CmdError> {
+    let Some(path) = path else {
+        if view == ViewKind::BeautyShot && existing.is_none() {
+            return Err(CmdError::invalid_args("beauty_shot requires image_file"));
+        }
+        return Ok(None);
+    };
+    if view != ViewKind::BeautyShot {
+        return Err(CmdError::invalid_args("image_file requires beauty_shot"));
+    }
+    let data = std::fs::read(&path).map_err(|e| CmdError::io(e.to_string()))?;
+    let ext = match image::guess_format(&data) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        _ => return Err(CmdError::invalid_args("Choose a PNG or JPEG image")),
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&data))
+        .with_guessed_format()
+        .map_err(|e| CmdError::io(e.to_string()))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    reader.decode().map_err(|e| CmdError::invalid_args(e.to_string()))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Beauty shot");
+    Ok(Some(crate::asset::Asset::new(name, ext, data)))
+}
+
 fn vp_create(ctx: &mut Ctx, a: VpCreateArgs) -> CmdResult {
     let doc = ctx.doc();
     let sid = resolve_sheet(doc, &a.sheet)?;
     let view = a.view.resolve()?;
+    let shot = shot_asset(a.image_file, view, None)?;
     check_scale(a.scale)?;
     check_weights(&a.line_weights)?;
     let tag_lines = tag_lines(doc, &a.tag_lines)?;
@@ -514,6 +594,7 @@ fn vp_create(ctx: &mut Ctx, a: VpCreateArgs) -> CmdResult {
         id: Uuid::new_v4(),
         name: a.name.unwrap_or_else(|| default_name(doc, &view)),
         view,
+        shot_asset: shot.as_ref().map(|a| a.hash.clone()),
         scale: a.scale,
         crop,
         position,
@@ -525,7 +606,7 @@ fn vp_create(ctx: &mut Ctx, a: VpCreateArgs) -> CmdResult {
         label_template,
         label_offsets: BTreeMap::new(),
         show_title: true,
-        scale_bar: !matches!(view, ViewKind::FixtureList | ViewKind::Rendered { .. }),
+        scale_bar: !matches!(view, ViewKind::FixtureList | ViewKind::Rendered { .. } | ViewKind::BeautyShot),
         sketch_dimensions: true,
         reference_dimensions: true,
         dimension_tags,
@@ -533,6 +614,9 @@ fn vp_create(ctx: &mut Ctx, a: VpCreateArgs) -> CmdResult {
         underlays: false,
     };
     let id = vp.id;
+    if let Some(asset) = shot {
+        ctx.doc_mut().assets.entry(asset.hash.clone()).or_insert(asset);
+    }
     ctx.doc_mut().sheets.get_mut(&sid).expect("resolved").viewports.push(vp);
     Ok(json!({ "id": id }))
 }
@@ -550,6 +634,8 @@ struct VpUpdateArgs {
     viewport: Id,
     name: Option<String>,
     view: Option<ViewArg>,
+    /// Replace the embedded beauty shot, preserving the paper frame.
+    image_file: Option<PathBuf>,
     /// Scale denominator. A cropped viewport keeps its frame on the paper: the crop
     /// shrinks or grows around its centre (1:100 → 1:50 shows half as much, twice as
     /// big). A fitted viewport (no crop) keeps fitting, so its frame changes with the
@@ -601,6 +687,9 @@ fn vp_update(ctx: &mut Ctx, a: VpUpdateArgs) -> CmdResult {
     let doc = ctx.doc();
     let sheet = doc.sheet_of_viewport(a.viewport).ok_or_else(|| CmdError::not_found("viewport", a.viewport))?.id;
     let view = a.view.map(ViewArg::resolve).transpose()?;
+    let old = doc.sheets[&sheet].viewport(a.viewport).expect("found");
+    let shot = shot_asset(a.image_file, view.unwrap_or(old.view), old.shot_asset.as_deref())?;
+    let previous = old.shot_asset.clone();
     if let Some(s) = a.scale {
         check_scale(s)?;
     }
@@ -618,6 +707,11 @@ fn vp_update(ctx: &mut Ctx, a: VpUpdateArgs) -> CmdResult {
         Some(r) => Some(Some(resolve_label(doc, r)?)),
     };
     let doc = ctx.doc_mut();
+    let hash = shot.map(|asset| {
+        let key = asset.hash.clone();
+        doc.assets.entry(key.clone()).or_insert(asset);
+        key
+    });
     if a.to_front {
         let s = doc.sheets.get_mut(&sheet).expect("found");
         let i = s.viewports.iter().position(|v| v.id == a.viewport).expect("found");
@@ -630,6 +724,13 @@ fn vp_update(ctx: &mut Ctx, a: VpUpdateArgs) -> CmdResult {
     }
     if let Some(x) = view {
         v.view = x;
+        if x != ViewKind::BeautyShot {
+            v.shot_asset = None;
+        }
+    }
+    if let Some(hash) = hash {
+        v.shot_asset = Some(hash);
+        v.scale_bar = false;
     }
     if let Some(x) = a.scale {
         if let Some([lo, hi]) = v.crop
@@ -695,7 +796,13 @@ fn vp_update(ctx: &mut Ctx, a: VpUpdateArgs) -> CmdResult {
     if a.reset_labels {
         v.label_offsets.clear();
     }
-    Ok(json!(v))
+    let result = json!(v);
+    if previous != v.shot_asset
+        && let Some(hash) = previous
+    {
+        release_shot(doc, &hash);
+    }
+    Ok(result)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -705,7 +812,12 @@ struct VpRef {
 
 fn vp_delete(ctx: &mut Ctx, a: VpRef) -> CmdResult {
     let sheet = ctx.doc().sheet_of_viewport(a.viewport).ok_or_else(|| CmdError::not_found("viewport", a.viewport))?.id;
-    ctx.doc_mut().sheets.get_mut(&sheet).expect("found").viewports.retain(|v| v.id != a.viewport);
+    let doc = ctx.doc_mut();
+    let viewports = &mut doc.sheets.get_mut(&sheet).expect("found").viewports;
+    let index = viewports.iter().position(|v| v.id == a.viewport).expect("found");
+    if let Some(hash) = viewports.remove(index).shot_asset {
+        release_shot(doc, &hash);
+    }
     Ok(json!({}))
 }
 
@@ -717,8 +829,8 @@ fn label_list(ctx: &mut Ctx, _: NoArgs) -> CmdResult {
     Ok(json!(v))
 }
 
-const LABEL_FIELDS: [&str; 12] =
-    ["fid", "cid", "address", "mode", "gel", "circuit", "focus", "note", "name", "type", "weight", "footprint"];
+const LABEL_FIELDS: [&str; 13] =
+    ["fid", "cid", "address", "mode", "gel", "circuit", "focus", "note", "name", "type", "weight", "footprint", "zoom"];
 
 fn check_fields(fields: &[LabelField]) -> Result<(), CmdError> {
     for f in fields {
@@ -842,7 +954,8 @@ struct LabelMoveArgs {
 }
 
 fn label_move(ctx: &mut Ctx, a: LabelMoveArgs) -> CmdResult {
-    ensure_exists(ctx.doc(), &[a.fixture])?;
+    let sheet = ctx.doc().sheet_of_viewport(a.viewport).ok_or_else(|| CmdError::not_found("viewport", a.viewport))?;
+    ensure_exists(&sheet.design(ctx.doc()), &[a.fixture])?;
     let v = viewport_mut(ctx.doc_mut(), a.viewport)?;
     match a.offset {
         None => {

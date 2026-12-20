@@ -28,6 +28,7 @@ pub fn tools() -> Vec<Value> {
     let width = number("Width in millimetres");
     let yaw = number("Yaw in degrees");
     let brightness = json!({"type": "number", "minimum": 0, "maximum": 5});
+    let quality = json!({"type": "string", "enum": ["preview", "offline", "maximum"]});
 
     vec![
         tool(
@@ -87,18 +88,54 @@ pub fn tools() -> Vec<Value> {
         tool(
             "render_png",
             "Render PNG",
-            "Render the current show and camera to a local PNG. Dimensions are in pixels. Enable offline for a higher-quality render.",
+            "Render the current show and camera to a local PNG. Quality defaults to offline. Explicit quality overrides the legacy offline flag.",
             schema(
                 json!({
                     "path": {"type": "string"},
                     "width": pixels,
                     "height": pixels,
+                    "quality": quality,
                     "offline": {"type": "boolean"},
                     "overwrite": {"type": "boolean"}
                 }),
                 &["path"],
             ),
             Effect::Files,
+        ),
+        tool(
+            "render_video",
+            "Render video",
+            "Start an asynchronous silent H.264 MP4 export with FFmpeg. Keep this MCP session open. Default quality is maximum. Choose even dimensions (default 1920 × 1080). Use render_status to check progress and render_cancel to stop the current export. Track names are sampled evenly across the duration; absent or empty tracks use the current look or camera. Set loop to wrap tracks back to their first entry.",
+            schema(
+                json!({
+                    "path": {"type": "string"},
+                    "overwrite": {"type": "boolean"},
+                    "width": {"type":"integer","minimum":64,"maximum":4096,"multipleOf":2,"default":1920},
+                    "height": {"type":"integer","minimum":64,"maximum":4096,"multipleOf":2,"default":1080},
+                    "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 25},
+                    "duration": {"type": "number", "exclusiveMinimum": 0, "maximum": 600, "default": 10},
+                    "quality": quality,
+                    "looks": {"type": "array", "items": {"type": "string"}, "description": "Ordered names of stored lighting looks"},
+                    "cameras": {"type": "array", "items": {"type": "string"}, "description": "Ordered names of stored camera views"},
+                    "loop": {"type": "boolean", "default": false}
+                }),
+                &["path"],
+            ),
+            Effect::Files,
+        ),
+        tool(
+            "render_status",
+            "Render status",
+            "Get the status of the current video export.",
+            schema(json!({}), &[]),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "render_cancel",
+            "Cancel render",
+            "Cancel the current video export.",
+            schema(json!({}), &[]),
+            Effect::Edits,
         ),
         tool(
             "stage_add",

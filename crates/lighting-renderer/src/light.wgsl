@@ -12,20 +12,34 @@ struct Camera {
     plumes:array<mat4x4f,8>,
     counts:vec4f, // projector count, fog source count, offline flag, sampling phase
     drift:vec4f,
+    footprint:vec4f,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var lattice: texture_3d<f32>;
 @group(0) @binding(2) var linear_filter: sampler;
 @group(0) @binding(3) var masks: texture_2d_array<f32>;
 @group(0) @binding(4) var shadows: texture_depth_2d_array;
+@group(0) @binding(6) var deck_mask: texture_2d<f32>;
 @group(0) @binding(5) var compare: sampler_comparison;
 @group(1) @binding(1) var secondary: texture_2d<f32>;
 @group(1) @binding(0) var depth: texture_depth_multisampled_2d;
 
-@group(1) @binding(2) var receiver: texture_2d<f32>;
+@group(1) @binding(2) var receiver: texture_multisampled_2d<f32>;
+@group(1) @binding(4) var normals: texture_multisampled_2d<f32>;
 @group(1) @binding(3) var pictures: texture_2d_array<f32>;
 
 const white = vec3f(0.91,0.96,1.);
+// The permanent deck mask is independent of the detail shadow pool.
+// Test the actual light segment, not a vertical projection of the receiver.
+fn blocked(origin:vec3f, delta:vec3f)->bool {
+    let dz=camera.mirror.x-origin.z;
+    if camera.footprint.z<=0. || abs(dz)<1. || abs(delta.z-dz)<1. ||
+        (dz>0.)!=(delta.z>dz) {return false;}
+    let uv=(origin.xy+delta.xy*(dz/delta.z)-camera.footprint.xy)*camera.footprint.zw;
+    if any(uv<vec2f(0.)) || any(uv>=vec2f(1.)) { return false; }
+    return textureLoad(deck_mask,vec2i(uv*vec2f(textureDimensions(deck_mask))),0).r>0.5;
+}
+
 fn noise(p:vec3f) -> f32 {
     return textureSampleLevel(lattice,linear_filter,p/64.,0.).x;
 }
@@ -58,7 +72,7 @@ fn density(point:vec3f) -> f32 {
     let a = camera.atmosphere;
     let amount=a.x+plume_density(point);
     if a.y==0. {return amount;}
-    let p = (point-camera.drift.xyz)*vec3f(0.0029,0.0020,0.0058) + a.w*vec3f(-0.74,0.19,-0.23);
+    let p = (point-camera.drift.xyz)*vec3f(0.0012,0.0009,0.0018) + a.w*vec3f(-0.74,0.19,-0.23);
     let drift = vec3f(0.,0.,a.w*0.39);
     let flow = vec3f(noise(p*0.7+drift),noise(p.yzx+3.-drift),noise(p.zxy*0.8-drift));
     let q = p + a.z * (flow-0.5)*3.2;
@@ -102,6 +116,12 @@ fn grid_line(xy:vec2f)->f32{
 struct Finish {
     @location(0) radiance:vec4f,
     @location(1) reflectance:vec4f,
+    @location(2) normal:vec4f,
+}
+
+// Map zero to an exact UNORM8 code so axis-aligned walls stay axis-aligned.
+fn encode_normal(n:vec3f)->vec4f {
+    return vec4f((n*127.+128.)/255.,1.);
 }
 
 fn shade(s:Surface)->Finish{
@@ -110,6 +130,11 @@ fn shade(s:Surface)->Finish{
     let uv_dy=dpdy(s.uv);
     let line=grid_line(s.point.xy);
     var n=s.normal*inverseSqrt(max(1.e-12,dot(s.normal,s.normal)));
+    // Derivatives here operate on a single primitive, before the depth resolve.
+    // Supply a face normal for imported vertices with missing normals.
+    let face=cross(dpdx(s.point),dpdy(s.point));
+    let geometric=face*inverseSqrt(max(1.e-12,dot(face,face)));
+    if dot(n,n)<0.5 { n=geometric; }
     n=select(-n,n,dot(n,eye)>0.);
     let grain=s.finish.y;
     let metal=s.finish.x;
@@ -119,7 +144,7 @@ fn shade(s:Surface)->Finish{
         if grain==6. {
             let video=textureSampleLevel(pictures,linear_filter,s.uv,i32(s.finish.z),0.);
             let emitted=video.rgb*base*video.a*max(0.,sign(dot(s.normal,eye)));
-            return Finish(vec4f(emitted,1.),vec4f(0.02,0.02,0.02,0.85));
+            return Finish(vec4f(emitted,1.),vec4f(0.02,0.02,0.02,0.85),encode_normal(n));
         }
         let sample_color=textureSampleGrad(pictures,linear_filter,s.uv,i32(s.finish.z),uv_dx,uv_dy);
         if sample_color.a<0.45 {discard;}
@@ -171,7 +196,7 @@ fn shade(s:Surface)->Finish{
         let proj=camera.projectors[i];
         let delta=s.point-proj[0].xyz;
         let z=dot(delta,proj[3].xyz);
-        if z>10. {
+        if z>10. && !blocked(proj[0].xyz,delta) {
             let uv=0.5+vec2f(dot(delta,proj[1].xyz),-dot(delta,proj[2].xyz))/z;
             if all(uv>=vec2f(0.)) && all(uv<=vec2f(1.)){
                 let tex=textureSampleLevel(pictures,linear_filter,clamp(uv,vec2f(0.001),vec2f(0.999)),i32(proj[0].w),0.);
@@ -193,7 +218,7 @@ fn shade(s:Surface)->Finish{
     if s.selected>0. {
         ambient=ambient*vec3f(1.3,0.84,0.38)+vec3f(1.,0.48,0.09)*(0.055+diffuse*0.17+rim*0.72);
     }
-    return Finish(vec4f(ambient,1.),vec4f(base,rough));
+    return Finish(vec4f(ambient,1.),vec4f(base,rough),encode_normal(n));
 }
 
 @fragment fn solid(s:Surface)->Finish{return shade(s);}
@@ -222,7 +247,7 @@ fn quad(i:u32) -> vec2f {
     let base = vec3f(0.002,0.003,0.006) + fade*(0.012+grid);
     let sky = vec3f(0.002,0.003,0.006);
     let background=mix(sky,mix(base,vec3f(0.016,0.021,0.033),fog),1.-smoothstep(6000.,33000.,length(s.point.xy)));
-    return Finish(vec4f(background*mix(0.25,2.6,camera.room.x),1.),vec4f(0.24,0.24,0.24,0.56));
+    return Finish(vec4f(background*mix(0.25,2.6,camera.room.x),1.),vec4f(0.24,0.24,0.24,0.56),encode_normal(vec3f(0.,0.,1.)));
 }
 
 struct Ray {
@@ -302,7 +327,9 @@ struct Ray {
 // Layer -1 is an unshadowed source. Reversed depth puts nearer surfaces above
 // the receiver value. The comparison sampler filters four neighbouring texels.
 fn visibility(s:Ray,delta:vec3f,receiver:bool)->f32{
-    if s.optics.z<0. {return 1.;}
+    // A mapped beam already tests the entire scene in the haze loop.
+    if s.optics.z<0. {return select(1.,0.,blocked(s.origin.xyz,delta));}
+    if receiver && blocked(s.origin.xyz,delta) {return 0.;}
     let axis=s.axis.xyz;
     let t=dot(axis,delta);
     let shift=s.origin.w/s.axis.w;
@@ -375,7 +402,7 @@ fn spot(s:Ray,delta:vec3f,normal:vec3f,roughness:f32)->f32{
     let r = s.origin.w+t*s.axis.w;
     let d = length(radial)/r;
     if d>=s.right_iris.w {return 0.;}
-    // Orient the reconstructed normal towards the observer. A receiver on
+    // The stored normal faces the observer. A receiver on
     // the opposite side of the light must not be lit through the mesh.
     let incoming=normalize(-delta);
     let incidence=dot(normal,incoming);
@@ -413,7 +440,7 @@ fn shell_density(p:vec3f)->f32{
     let a=camera.atmosphere;
     let amount=a.x+plume_density(p);
     if a.y==0. {return amount;}
-    let q=(p-camera.drift.xyz)*vec3f(0.003,0.002,0.0058)+a.w*vec3f(-0.74,0.19,-0.23);
+    let q=(p-camera.drift.xyz)*vec3f(0.0012,0.0009,0.0018)+a.w*vec3f(-0.74,0.19,-0.23);
     let flow=noise(q*0.72+vec3f(0.,0.,a.w*0.39));
     let warped=q+a.z*(flow-0.5)*vec3f(1.9,-1.7,2.4);
     let cloud=smoothstep(0.23,0.77,0.68*noise(warped)+0.32*noise(warped*3.1));
@@ -473,14 +500,39 @@ fn shell_density(p:vec3f)->f32{
     return vec4f(white*s.color_mask.rgb*glow*s.power,1.);
 }
 
-// Reconstruct the pixel centre, not one off-centre MSAA subsample.
-// Depth is affine in screen space on a triangle. At silhouettes retain
-// the nearest surface rather than interpolating across a discontinuity.
+// Hardware depth is affine across a projected plane. In a symmetric 4x
+// pattern the two extreme depths therefore average to the pixel centre,
+// independent of the slope and the order of the four sample locations.
+// Mixing an off-centre depth with the centre ray can put a deck receiver
+// behind its own occlusion plane, leaving a horizontal shadow across it.
+struct Coverage {
+    depths:vec4f,
+    centre:f32,
+    edge:bool,
+}
+fn coverage(p:vec2i)->Coverage {
+    let d=vec4f(textureLoad(depth,p,0),textureLoad(depth,p,1),
+                textureLoad(depth,p,2),textureLoad(depth,p,3));
+    let near=max(max(d.x,d.y),max(d.z,d.w));
+    let far=min(min(d.x,d.y),min(d.z,d.w));
+    let mean=dot(d,vec4f(0.25));
+    // Keep the large-gap test for two foreground and two background samples.
+    let edge=far<near*0.98 || abs(near+far-2.*mean)>near*0.00005;
+    return Coverage(d,select(mean,near,edge),edge);
+}
 fn surface_depth(p:vec2i)->f32{
-    let samples=vec4f(textureLoad(depth,p,0),textureLoad(depth,p,1),
-                      textureLoad(depth,p,2),textureLoad(depth,p,3));
-    let closest=max(max(samples.x,samples.y),max(samples.z,samples.w));
-    return select(dot(samples,vec4f(0.25)),closest,any(samples<vec4f(closest*0.98)));
+    return coverage(p).centre;
+}
+
+// Keep depth, surface orientation and paint together at silhouettes. Screen
+// derivatives span 2x2 quads and can mix the foreground with a distant wall.
+fn illuminate(s:Ray,p:vec2i,i:i32,ro:vec3f,rd:vec3f,z:f32)->vec3f {
+    if z>=distance(s.point,camera.eye_floor.xyz)+1. {return vec3f(0.);}
+    let material=textureLoad(receiver,p,i);
+    let rough=clamp(material.a+camera.effect.w-0.42,0.04,1.);
+    let n=(textureLoad(normals,p,i).xyz*255.-128.)/127.;
+    let normal=n*inverseSqrt(max(1.e-12,dot(n,n)));
+    return spot(s,ro+rd*z,normal,rough)*min(vec3f(2.4),0.14+material.rgb*3.3);
 }
 
 // Intersect the viewing ray with the expanding beam, then integrate only
@@ -504,19 +556,24 @@ fn surface_depth(p:vec2i)->f32{
 
     let dimensions=textureDimensions(depth);
     let factor=select(vec2f(1.),vec2f(dimensions)/vec2f(max(dimensions/2u,vec2u(1u))),s.aperture.w>0.);
-    let depth_sample = surface_depth(vec2i(s.clip.xy*factor));
-    let z = 5./max(0.000001,depth_sample*dot(rd,camera.forward_mode.xyz));
-    // Camera depth identifies the receiver. Light depth determines whether
-    // it can see the lens, even with an occluder outside the camera frustum.
-    let hit=ro+rd*z;
-    let n=cross(dpdx(hit),dpdy(hit));
-    let normal=select(n,-n,dot(n,rd)>0.)*inverseSqrt(max(1.e-12,dot(n,n)));
     if discr<=0. { discard; }
+    let p=vec2i(s.clip.xy*factor);
+    let samples=coverage(p);
+    let depths=samples.depths;
+    let depth_sample=samples.centre;
+    let cosine=dot(rd,camera.forward_mode.xyz);
+    let z=5./max(0.000001,depth_sample*cosine);
     var surface=vec3f(0.);
-    if camera.effect.y>0. && depth_sample>0. && z<distance(s.point,eye)+1. {
-        let material=textureLoad(receiver,vec2i(s.clip.xy*factor),0);
-        let rough=clamp(material.a+camera.effect.w-0.42,0.04,1.);
-        surface=spot(s,hit,normal,rough)*min(vec3f(2.4),0.14+material.rgb*3.3);
+    if camera.effect.y>0. && depth_sample>0. {
+        if samples.edge {
+            for(var i=0;i<4;i++){
+                if depths[i]>0. {
+                    surface+=0.25*illuminate(s,p,i,ro,rd,5./max(0.000001,depths[i]*cosine));
+                }
+            }
+        } else {
+            surface=illuminate(s,p,0,ro,rd,z);
+        }
     }
     let tint=white*s.color_mask.rgb*s.power;
     if (camera.atmosphere.x==0. && camera.counts.y==0.) || camera.forward_mode.w==0. ||
@@ -546,14 +603,15 @@ fn surface_depth(p:vec2i)->f32{
         let distance2=dot(q,q)*1.e-6;
         let axial_mm=dot(q,axis);
         let radial=length(q-axial_mm*axis)/max(1.,s.origin.w+axial_mm*slope);
+        if blocked(s.origin.xyz,q) {return vec4f(tint*surface,depth_sample);}
         let halo=0.021*s.optics.x*camera.atmosphere.x*exp(-distance2*1.6)
             * (1.-smoothstep(0.3,1.,radial))*min(1.,(hi-lo)*0.004)/(0.09+distance2);
         return vec4f(tint*(surface+halo),depth_sample);
     }
-    let steps=select(select(6,14,s.optics.x>0.12 || masked(s)),36,camera.counts.z>0.);
+    let steps=select(select(6,14,s.optics.x>0.12 || masked(s)),select(36,64,camera.counts.z>1.),camera.counts.z>0.);
     let step = (hi-lo)/f32(steps);
     // Stable sub-step jitter avoids rings when looking down the optical axis.
-    let jitter = camera.counts.w+0.32*(fract(52.982*fract(dot(s.clip.xy,vec2f(0.06711,0.005838))))-0.5);
+    let jitter = fract(camera.counts.w+0.32*(fract(52.982*fract(dot(s.clip.xy,vec2f(0.06711,0.005838))))-0.5));
     var scatter = 0.;
     for(var i=0;i<steps;i++){
         let p = eye+rd*(lo+(f32(i)+jitter)*step);
@@ -582,30 +640,43 @@ fn surface_depth(p:vec2i)->f32{
     return vec4f(f32((i<<1u)&2u)*2.-1.,f32(i&2u)*2.-1.,0.,1.);
 }
 
-// Ambient contact shading. Opposite samples cancel a planar slope.
-// Reject pairs across large depth jumps to avoid silhouettes on the backdrop.
+// Estimate contact in the receiver's tangent frame. A screen-space
+// depth difference alone treats a sloping plane as its own occluder.
 @fragment fn contact(@builtin(position) pos:vec4f)->@location(0) vec4f{
     let p=vec2i(pos.xy);
     let depth0=textureLoad(depth,p,0);
     if depth0<=0. {discard;}
     let z=5./depth0;
     let size=vec2f(textureDimensions(depth));
-    let scale=size.y*length(transpose(camera.projection)[1].xyz)/(2.*z);
-    let radius=clamp(340.*scale,2.,52.);
+    let forward=camera.forward_mode.xyz;
+    let proj=transpose(camera.projection);
+    let x=proj[0].xyz-forward*dot(proj[0].xyz,forward);
+    let y=proj[1].xyz-forward*dot(proj[1].xyz,forward);
+    let dx=x*(2./(size.x*dot(x,x)));
+    let dy=y*(-2./(size.y*dot(y,y)));
+    let ray=forward+dx*(pos.x-size.x*0.5)+dy*(pos.y-size.y*0.5);
+    let normal=(textureLoad(normals,p,0).xyz*255.-128.)/127.;
+    let reach=160.;
+    let radius=clamp(reach/(z*length(dy)),2.,52.);
     var occlusion=0.;
-    let axis=array<vec2f,6>(vec2f(0.13,0.),vec2f(0.,0.17),vec2f(0.26,0.22),
-                              vec2f(0.35,-0.36),vec2f(0.76,0.12),vec2f(-0.2,0.97));
-    for(var i=0;i<6;i++){
-        let step=vec2i(round(radius*axis[i]));
-        let a=textureLoad(depth,clamp(p+step,vec2i(0),vec2i(size)-1),0);
-        let b=textureLoad(depth,clamp(p-step,vec2i(0),vec2i(size)-1),0);
-        let span=max(4.,length(vec2f(step))/scale);
-        let d=vec2f(z)-5./max(vec2f(a,b),vec2f(0.000001));
-        let near=1.-smoothstep(vec2f(100.),vec2f(650.),abs(d));
-        let rise=d*near/sqrt(d*d+span*span);
-        occlusion+=clamp(rise.x+rise.y-0.03,0.,1.);
+    // Golden-angle disk, concentrated near the contact point. Vary the
+    // orientation per pixel to avoid displaced copies of thin objects.
+    let phi=6.283185*fract(52.982*fract(dot(pos.xy,vec2f(0.06711,0.005838))));
+    var direction=vec2f(cos(phi),sin(phi));
+    let turn=mat2x2f(vec2f(-0.737369,0.67549),vec2f(-0.67549,-0.737369));
+    for(var i=0;i<20;i++){
+        let f=(f32(i)+0.5)/20.;
+        let step=vec2i(round(direction*(1.+f*f*(radius-1.))));
+        direction=turn*direction;
+        let q=p+step;
+        if any(q<vec2i(0)) || any(q>=vec2i(size)) {continue;}
+        let other=5./max(textureLoad(depth,q,0),0.000001);
+        let delta=ray*(other-z)+(dx*f32(step.x)+dy*f32(step.y))*other;
+        let dist=length(delta);
+        let cosine=dot(normal,delta)/max(dist,0.1);
+        occlusion+=max(0.,cosine-0.05)*(1.-smoothstep(0.,reach,dist));
     }
-    return vec4f(0.,0.,0.,min(0.67,occlusion*0.15));
+    return vec4f(0.,0.,0.,min(0.6,occlusion*(1.45/20.)));
 }
 
 // Mirror the rig across the dominant horizontal stage surface. Require

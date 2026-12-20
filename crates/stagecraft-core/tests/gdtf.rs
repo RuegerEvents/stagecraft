@@ -291,8 +291,12 @@ fn placeholder_types_work_like_gdtfs_until_the_real_one_replaces_them() {
     assert_eq!(fs["type"]["symbol"], "assigned:followspot");
     assert_eq!(fs["type"]["modes"][0]["footprint"], "1");
     // Running it again on the placeholder replaces it; fixtures keep their mode.
-    run(&mut e, "gdtf.create", json!({ "manufacturer": "Astera", "name": "QuikSpot", "weight_kg": 1.6,
-        "modes": [{ "name": "8ch", "channels": 8 }] }));
+    run(
+        &mut e,
+        "gdtf.create",
+        json!({ "manufacturer": "Astera", "name": "QuikSpot", "weight_kg": 1.6,
+        "modes": [{ "name": "8ch", "channels": 8 }] }),
+    );
     assert_eq!(e.doc().fixture_types[key].weight_kg, Some(1.6));
     let ObjectKind::Fixture { mode, .. } = fixture(&e, f) else { panic!() };
     assert_eq!(mode.as_deref(), Some("8ch"));
@@ -307,7 +311,10 @@ fn placeholder_types_work_like_gdtfs_until_the_real_one_replaces_them() {
     // …but never the other way round.
     let err = e.execute("gdtf.create", json!({ "manufacturer": "Astera", "name": "QuikSpot" })).unwrap_err();
     assert!(err.message.contains("read from a GDTF"), "{err}");
-    assert_eq!(e.execute("gdtf.create", json!({ "name": "X", "modes": [{ "name": "a", "channels": 0 }] })).unwrap_err().code, "invalid_args");
+    assert_eq!(
+        e.execute("gdtf.create", json!({ "name": "X", "modes": [{ "name": "a", "channels": 0 }] })).unwrap_err().code,
+        "invalid_args"
+    );
 }
 
 #[test]
@@ -352,7 +359,12 @@ mod share {
                     modes: vec![ShareHitMode { name: "Standard".into(), footprint: 16 }],
                     ..Default::default()
                 },
-                ShareHit { rid: 6, manufacturer: "StageCraft Demo".into(), fixture: "Spot 300".into(), ..Default::default() },
+                ShareHit {
+                    rid: 6,
+                    manufacturer: "StageCraft Demo".into(),
+                    fixture: "Spot 300".into(),
+                    ..Default::default()
+                },
             ];
             let q = query.to_lowercase();
             Ok(all
@@ -431,4 +443,42 @@ fn connected_load_comes_from_the_type_unless_the_fixture_or_a_battery_says_other
     assert!(e.doc().fixture_types["Astera@QuikSpot"].battery);
     assert!(e.execute("gdtf.update", json!({ "key": "Astera@QuikSpot" })).is_err());
     assert!(e.execute("fixture.update", json!({ "id": fs, "power_w": -1 })).is_err());
+}
+
+#[test]
+fn manual_optics_are_per_fixture_and_survive_project_and_mvr() {
+    let mut e = Engine::new();
+    let ty = run(&mut e, "gdtf.create", json!({"manufacturer":"Astera","name":"QuikSpot"}));
+    let a = id(&run(&mut e, "fixture.create", json!({"gdtf":ty["key"],"fid":201,"address":"2.001"})));
+    let b = id(&run(&mut e, "fixture.create", json!({"gdtf":ty["key"],"fid":202,"address":"2.101"})));
+    let angle = |e: &Engine, id| stagecraft_core::patch::manual_zoom(e.doc(), &e.doc().objects[&id]).unwrap().beam;
+    assert_eq!(angle(&e, a), 13.);
+    for v in [12., 61.] {
+        assert!(e.execute("fixture.update", json!({"id":a,"manual_zoom_deg":v})).is_err());
+    }
+    let r = run(&mut e, "fixture.update", json!({"id":a,"manual_zoom_deg":31.5}));
+    assert_eq!(r["address"], "2.001");
+    assert_eq!(angle(&e, b), 13.);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("zoom.stagecraft");
+    run(&mut e, "doc.save", json!({"path":file}));
+    let mut back = Engine::open(&file).unwrap();
+    assert_eq!(angle(&back, a), 31.5);
+    let file = dir.path().join("zoom.mvr");
+    run(&mut back, "mvr.export", json!({"path":file}));
+    let mut other = Engine::new();
+    run(&mut other, "mvr.import", json!({"path":file}));
+    let mut actual: Vec<_> = other
+        .doc()
+        .objects
+        .values()
+        .filter_map(|o| stagecraft_core::patch::manual_zoom(other.doc(), o).map(|z| z.beam))
+        .collect();
+    actual.sort_by(f64::total_cmp);
+    assert_eq!(actual, [13., 31.5]);
+    let custom = run(&mut e, "gdtf.create", json!({"manufacturer":"Demo","name":"Lens"}));
+    run(&mut e, "fixture.update", json!({"id":a,"gdtf":custom["key"]}));
+    assert!(stagecraft_core::patch::manual_zoom(e.doc(), &e.doc().objects[&a]).is_none());
+    run(&mut e, "gdtf.update", json!({"key":custom["key"],"manual_zoom_range":[15,50,21,65]}));
+    assert_eq!(angle(&e, a), 15.);
 }

@@ -385,13 +385,32 @@ pub(crate) fn context(s: &mut Studio, resp: &egui::Response, hit: Option<Id>) {
     let key = resp.id.with("fixture-context");
     if resp.secondary_clicked() {
         let eligible = hit.filter(|id| {
-            s.engine.doc().objects.get(id).is_some_and(|o| patch::fixture_type(s.engine.doc(), o).is_some())
+            s.engine
+                .doc()
+                .objects
+                .get(id)
+                .is_some_and(|o| crate::rigging::supported(o) || patch::fixture_type(s.engine.doc(), o).is_some())
         });
         resp.ctx.data_mut(|d| d.insert_temp(key, eligible));
     }
     if let Some(id) = resp.ctx.data(|d| d.get_temp::<Option<Id>>(key)).flatten() {
         resp.context_menu(|ui| {
-            if ui.button(t("cmd.ui.fixturecraft_open")).clicked() {
+            if s.engine.doc().objects.get(&id).is_some_and(|o| crate::rigging::supported(o)) {
+                if stagecraft_core::array::spec(&s.engine.doc().objects[&id]).is_some()
+                    && ui.button(t("cmd.ui.array_editor")).clicked()
+                {
+                    let _ = s.run("ui.array_editor", json!({"id":id}));
+                    ui.close();
+                }
+                crate::rigging::choose(ui, s, id);
+                if s.engine.doc().objects[&id].parent.is_some() && ui.button(t("inspector.detach")).clicked() {
+                    ui.close();
+                    let _ = s.run("object.detach", json!({"ids":[id]}));
+                }
+            }
+            if s.engine.doc().objects.get(&id).is_some_and(|o| patch::fixture_type(s.engine.doc(), o).is_some())
+                && ui.button(t("cmd.ui.fixturecraft_open")).clicked()
+            {
                 ui.close();
                 let _ = s.run("ui.fixturecraft_open", json!({"id":id}));
             }

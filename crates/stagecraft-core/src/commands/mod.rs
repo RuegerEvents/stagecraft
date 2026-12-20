@@ -4,15 +4,20 @@
 //! schema, so say units and defaults there.
 
 mod annotate;
+mod array;
 mod clipboard;
 pub(crate) mod create;
 mod doc;
 pub(crate) mod fixture;
 mod history;
 mod layer;
+pub mod library;
+mod materials;
+mod mount;
 mod mvr;
 mod object;
 mod opening;
+mod props;
 mod rigging;
 mod seating;
 mod selection;
@@ -21,6 +26,7 @@ pub(crate) mod sheet;
 mod sketch;
 mod stage;
 mod tag;
+mod variant;
 
 use serde_json::{Value, json};
 
@@ -29,9 +35,12 @@ use crate::geom;
 use crate::model::{Document, Id, Object};
 
 pub(crate) fn register(r: &mut Registry) {
+    array::register(r);
     doc::register(r);
     history::register(r);
+    library::register(r);
     layer::register(r);
+    materials::register(r);
     tag::register(r);
     object::register(r);
     clipboard::register(r);
@@ -40,10 +49,13 @@ pub(crate) fn register(r: &mut Registry) {
     fixture::register(r);
     share::register(r);
     stage::register(r);
+    props::register(r);
     rigging::register(r);
     seating::register(r);
+    variant::register(r);
     selection::register(r);
     sheet::register(r);
+    mount::register(r);
     mvr::register(r);
     sketch::register(r);
     annotate::register(r);

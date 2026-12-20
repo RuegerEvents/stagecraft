@@ -8,6 +8,7 @@ license.workspace = true
 
 # A library, so egui_kittest can drive every screen headlessly. `run` opens the window.
 [dependencies]
+tempfile.workspace = true
 stagecraft-core.workspace = true
 stagecraft-mvr.workspace = true
 stagecraft-geom.workspace = true
@@ -47,4 +48,3 @@ objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSDocumentCon
 [dev-dependencies]
 stagecraft-gdtf = { workspace = true, features = ["share"] }
 egui_kittest.workspace = true
-tempfile.workspace = true

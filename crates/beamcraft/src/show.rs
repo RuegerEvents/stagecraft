@@ -29,7 +29,7 @@ pub struct Show {
     pub current: Option<Camera>,
     pub fog: Fog,
     pub items: Vec<Item>,
-    #[serde(default = "default_fade")]
+    #[serde(default)]
     pub fade: f32,
     #[serde(default = "default_travel")]
     pub travel: f32,
@@ -51,9 +51,6 @@ pub struct Show {
     pub last: Option<Instant>,
 }
 
-fn default_fade() -> f32 {
-    1.5
-}
 fn default_travel() -> f32 {
     2.
 }
@@ -79,7 +76,7 @@ fn validate(c: Camera) -> Result<Camera, String> {
     }
     Ok(c)
 }
-fn interpolate(a: Camera, b: Camera, t: f64) -> Camera {
+pub(crate) fn interpolate(a: Camera, b: Camera, t: f64) -> Camera {
     let t = t * t * (3. - 2. * t);
     let mix = |a: f64, b: f64| a + (b - a) * t;
     Camera {
@@ -165,6 +162,13 @@ impl Session {
             "camera_delete" => {
                 self.show.cameras.remove(name).ok_or("Unknown camera")?;
             }
+            "render_video" => return crate::video::start(self, path()?, args, overwrite),
+            "render_status" => return Ok(self.video.status()),
+            "render_cancel" => {
+                self.video.cancel();
+                return Ok(self.video.status());
+            }
+            "render_png" if self.video.running() => return Err("Wait for the video export or cancel it first".into()),
             "render_png" => return crate::ui::export::png(self, path()?, args, overwrite),
             "stage_add" => {
                 let item = Item::new(args)?;
@@ -229,6 +233,9 @@ impl Session {
         if !is_project(path) {
             return Err("Choose a .beamcraft file".into());
         }
+        write(path, &self.packed()?, overwrite)
+    }
+    pub(crate) fn packed(&self) -> Result<Vec<u8>, String> {
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let mut remaining = 1024usize << 20;
         let mut add = |name: &str, data: &[u8]| -> Result<(), String> {
@@ -280,12 +287,16 @@ impl Session {
                 }
             }
         }
-        let bytes = archive.finish().map_err(|e| e.to_string())?.into_inner();
-        write(path, &bytes, overwrite)
+        Ok(archive.finish().map_err(|e| e.to_string())?.into_inner())
     }
     pub fn load_project(path: &Path) -> Result<Self, String> {
-        let mut zip =
-            zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        Self::unpack(
+            std::fs::File::open(path).map_err(|e| e.to_string())?,
+            path.file_name().unwrap_or_default().to_string_lossy().into(),
+        )
+    }
+    pub(crate) fn unpack(source: impl Read + std::io::Seek, title: String) -> Result<Self, String> {
+        let mut zip = zip::ZipArchive::new(source).map_err(|e| e.to_string())?;
         let mut budget = 1024u64 << 20;
         let mut read = |name: &str, max: u64| -> Result<Vec<u8>, String> {
             let f = zip.by_name(name).map_err(|e| format!("{name}: {e}"))?;
@@ -313,11 +324,7 @@ impl Session {
         if mvr.mvr.scene.layers.is_empty() {
             return Err("Project has no scene".into());
         }
-        let mut s = Session::import_visible(
-            path.file_name().unwrap_or_default().to_string_lossy().into(),
-            mvr,
-            &doc.hidden.into_iter().collect::<HashSet<_>>(),
-        );
+        let mut s = Session::import_visible(title, mvr, &doc.hidden.into_iter().collect::<HashSet<_>>());
         for id in doc.attached {
             let bytes = read(&format!("profiles/{id}.gdtf"), 256 << 20)?;
             let unit =

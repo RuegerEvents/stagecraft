@@ -185,6 +185,10 @@ mod tests {
             "dmx_status",
             "dmx_start",
             "dmx_stop",
+            "render_png",
+            "render_video",
+            "render_status",
+            "render_cancel",
         ] {
             assert!(output.contains(name), "missing {name}: {output}");
         }

@@ -24,3 +24,23 @@ own dimension tag (`regie-hall`).
 
 Over MCP/CLI the same: `dimension.set_tags {ids, add: ["regie"]}`, `viewport.update
 {dimension_tags: ["regie"], dimension_names: true, hidden_tags: [...]}`.
+
+## Include a lighting look
+
+Save the scene in BeamCraft. In StageCraft, select a sheet and choose **Viewports → + → Beauty shot…**.
+Open the saved `.beamcraft` file, select a look and camera, and choose **Place on sheet**.
+**As saved** uses the levels or camera stored when the show was saved. BeamCraft
+renders the saved geometry at 1920 × 1080 with four samples. The same file
+picker also accepts a finished PNG or JPEG.
+
+Drag the picture to move it. Corner handles change its frame and the picture
+fits inside without stretching. The image is embedded in the StageCraft file
+and travels with PDF and SVG exports. Changing the live rig or switching a
+design option leaves that snapshot intact. Choose **Replace beauty shot…**
+in the Inspector to render another saved state into the same frame.
+
+For automation, run `beamcraft --sheet show.beamcraft` to list the looks and
+cameras. Pass a JSON argument to render a still, for example
+`beamcraft --sheet show.beamcraft '{"look":"Opening","camera":"Audience","path":"opening.png"}'`.
+Use `viewport.create` with `view: "beauty_shot"`, `sheet` and `image_file` to
+embed the result. Use `viewport.update` with `viewport` and `image_file` to replace it.

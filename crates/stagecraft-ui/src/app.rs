@@ -62,7 +62,17 @@ impl Studio {
         match &out {
             Err(e) if e.code == "conflict" => self.ui.error(tf("status.rejected", &[("message", &e.message)])),
             Err(e) => self.ui.error(e.message.clone()),
-            Ok(_) => {
+            Ok(result) => {
+                if matches!(name, "variant.switch" | "variant.apply" | "variant.update") {
+                    let issues = ["missing_mounts", "duplicate_fids", "patch_conflicts"]
+                        .map(|key| result[key].as_array().map_or(0, Vec::len));
+                    if issues != [0, 0, 0] {
+                        self.ui.error(tf(
+                            "design.warnings",
+                            &[("mounts", &issues[0]), ("ids", &issues[1]), ("patch", &issues[2])],
+                        ));
+                    }
+                }
                 if name == "sheet.export_pdf" {
                     self.ui.tutorial.pdf_exported = true;
                 }
@@ -86,12 +96,29 @@ impl Studio {
 
     /// UI consequences of a command, whoever ran it.
     pub fn after(&mut self, name: &str) {
+        if matches!(name, "selection.set" | "selection.clear" | "selection.add") {
+            self.ui.library.designs.clear_target();
+        }
+        if matches!(
+            name,
+            "variant.switch"
+                | "variant.apply"
+                | "history.undo"
+                | "history.redo"
+                | "row.resize"
+                | "row.create"
+                | "assembly.save"
+                | "assembly.import"
+        ) {
+            self.ui.library.designs.reset_preview();
+        }
         if matches!(name, "doc.open" | "doc.save")
             && let Some(path) = self.engine.path().cloned()
         {
             self.ui.remember_file(&path);
         }
         if matches!(name, "doc.open" | "doc.new") {
+            self.ui.library.designs = Default::default();
             self.ui.beamcraft = None;
             self.ui.fixturecraft = None;
             // A paste into another document starts where the copy was.
@@ -146,6 +173,8 @@ impl Studio {
             crate::menu::run(self, &c);
         }
         crate::library::poll(self);
+        crate::designs::confirm(ui, self);
+        crate::dialog_ui::escape(ui.ctx(), &mut self.ui);
         crate::tutorial::update(self);
         crate::tutorial::begin_frame(ui.ctx(), self);
         self.take_files(ui.ctx());
@@ -176,7 +205,9 @@ impl Studio {
             .show(ui, |ui| chrome::status_bar(ui, self));
         egui::CentralPanel::no_frame().show(ui, |ui| crate::dock::show(ui, self));
         palette::show(ui.ctx(), self);
+        crate::array_editor::show(ui.ctx(), self);
         crate::settings::show(ui.ctx(), self);
+        crate::sheets::beauty::show(ui.ctx(), self);
         crate::onboarding::show(ui.ctx(), self);
         crate::app_settings::show(ui.ctx(), self);
         crate::app_settings::show_shortcuts(ui.ctx(), self);
@@ -248,6 +279,31 @@ fn shortcuts(ui: &mut Ui, s: &mut Studio) {
         s.ui.palette.toggle();
     }
     if s.ui.palette.open {
+        return;
+    }
+    // Route Escape before canvas-specific shortcuts, including the 3D-only view.
+    // Leave active gestures, dialogs, text fields and popups to their own handlers.
+    if ui.input(|i| i.key_pressed(Key::Escape) && !i.pointer.any_down())
+        && !ui.ctx().text_edit_focused()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && ui.ctx().memory(|m| m.top_modal_layer().is_none())
+        && s.ui.table.editing.is_none()
+        && s.ui.sketch.editing.is_none()
+        && s.ui.gesture.drag.is_none()
+        && s.ui.gesture.points.is_empty()
+        && s.ui.gesture.picks.is_empty()
+        && s.ui.gesture.dim.is_none()
+        && s.ui.sheets.drag.is_none()
+        && s.ui.library.designs.pending.is_none()
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        s.ui.table.focused = false;
+        s.ui.table.cursor = None;
+        s.ui.table.anchor = None;
+        s.ui.sheets.viewport = None;
+        crate::sketch_ui::clear_picks(&mut s.ui.sketch);
+        s.ui.set_tool(Tool::Select);
+        let _ = s.run("selection.clear", Value::Null);
         return;
     }
     // Shifted first: ⌘⇧Z also matches ⌘Z when shift is ignored.
@@ -338,7 +394,7 @@ fn shortcuts(ui: &mut Ui, s: &mut Studio) {
         });
         if del && !s.engine.selection().is_empty() {
             let ids = s.engine.selection().to_vec();
-            let _ = s.run("object.delete", json!({ "ids": ids }));
+            crate::designs::delete(s, ids);
         } else if del && crate::sketch_ui::delete_picks(s) {
         } else if del && let Some(src) = s.ui.sketch.selected {
             let mut args = crate::sketch_ui::dim_args(src);

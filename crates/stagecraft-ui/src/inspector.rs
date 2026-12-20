@@ -24,7 +24,7 @@ pub fn common<T: PartialEq>(mut it: impl Iterator<Item = T>) -> Option<T> {
 }
 
 /// A labelled field; `None` as current shows the "mixed" hint.
-fn field(ui: &mut Ui, key: &str, salt: &str, current: Option<String>) -> Option<String> {
+pub(crate) fn field(ui: &mut Ui, key: &str, salt: &str, current: Option<String>) -> Option<String> {
     field_as(ui, t(key).to_owned(), key, salt, current)
 }
 
@@ -68,6 +68,9 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
     let doc = s.engine.doc().clone();
     let objs: Vec<&Object> = sel.iter().filter_map(|id| doc.objects.get(id)).collect();
     if objs.is_empty() {
+        if crate::designs::inspector(ui, s) {
+            return;
+        }
         if s.ui.sketch.selected.is_none() && s.ui.sketch.picked.is_empty() {
             ui.label(RichText::new(t("inspector.nothing")).weak());
             ui.add_space(8.0);
@@ -83,7 +86,19 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         (n, Some(ty)) => tf("inspector.n_of_type", &[("n", &n), ("type", &t(&format!("type.{ty}.plural")))]),
         (n, None) => tf("inspector.n_objects", &[("n", &n)]),
     };
-    crate::widgets::section(ui, title);
+    if let [o] = objs.as_slice()
+        && let Some(a) = stagecraft_core::array::spec(o)
+    {
+        crate::widgets::section(ui, format!("{} · {} × {}", o.name, a.count(), a.profile().name));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("cmd.ui.array_editor")).clicked() {
+                let _ = s.run("ui.array_editor", json!({"id":o.id}));
+            }
+            ui.weak(a.hardware_name());
+        });
+    } else {
+        crate::widgets::section(ui, title);
+    }
     ui.add_space(4.0);
 
     // Roots and objects whose parent is not selected: absolute edits apply to them,
@@ -116,9 +131,19 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         widgets::name(&r.response, egui::Role::ComboBox, format!("Inspector {}", t("inspector.layer")));
         ui.end_row();
 
+        crate::designs::membership(ui, s, &sel);
+
+        let constraint = if let [o] = objs.as_slice() { stagecraft_core::mounts::constraint(&doc, o.id) } else { None };
         // Floors, walls and ceilings name their height themselves ("Top height" …) below.
         let own_height = ty.is_some_and(|t| matches!(t, "floor" | "wall" | "ceiling"));
         for (axis, key) in [(0usize, "inspector.x"), (1, "inspector.y"), (2, "inspector.z")] {
+            if matches!(
+                constraint,
+                Some(stagecraft_core::mounts::Constraint::Rail { .. } | stagecraft_core::mounts::Constraint::Fixed)
+            ) || axis == 2 && constraint.is_some()
+            {
+                continue;
+            }
             if axis == 2 && own_height {
                 continue;
             }
@@ -163,6 +188,12 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         }
     });
 
+    if let [o] = objs.as_slice()
+        && matches!(o.kind, ObjectKind::Fixture { .. } | ObjectKind::Model { .. })
+    {
+        crate::rigging::fields(ui, s, &doc, o);
+    }
+    crate::rigging::weight(ui, s, &objs);
     if let Some(ty) = ty {
         crate::widgets::rule(ui);
         egui::Grid::new("inspector_kind").num_columns(2).spacing([6.0, 3.0]).show(ui, |ui| {
@@ -172,12 +203,17 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
 
     if let [o] = objs.as_slice() {
         load_section(ui, &doc, o);
+        crate::rigging::positions(ui, s, &doc, o);
     }
 
     tags_field(ui, s, &doc, &objs, &sel);
+    widgets::rule(ui);
+    crate::designs::selection(ui, s);
 
     let parents: Vec<Id> = objs.iter().filter_map(|o| o.parent).collect();
-    if !parents.is_empty() {
+    if !parents.is_empty()
+        && !(objs.len() == 1 && matches!(objs[0].kind, ObjectKind::Fixture { .. } | ObjectKind::Model { .. }))
+    {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let names: Vec<String> =
@@ -237,6 +273,54 @@ fn world_note(ui: &mut Ui, s: &Studio, objs: &[&Object]) {
     let note =
         tf("inspector.world_height", &[("z", &z), ("layer", &layer.name), ("e", &u.field_with_unit(layer.elevation))]);
     ui.label(RichText::new(note).weak().small());
+    ui.end_row();
+}
+
+fn manual_zoom_row(ui: &mut Ui, s: &mut Studio, doc: &stagecraft_core::Document, objs: &[&Object], sel: &[Id]) {
+    let Some(angles) = objs.iter().map(|o| stagecraft_core::patch::manual_zoom(doc, o)).collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    let Some(first) = angles.first() else { return };
+    let lo = angles.iter().map(|z| z.range[0]).fold(0., f64::max);
+    let hi = angles.iter().map(|z| z.range[1]).fold(180., f64::min);
+    if lo >= hi {
+        return;
+    }
+    let current = common(angles.iter().map(|z| z.beam));
+    crate::widgets::prop_label(ui, t("inspector.manual_zoom"));
+    // Commit once on release so a drag across eight fixtures is one undo.
+    let key = ui.make_persistent_id(("lens_drag", sel));
+    let pending = ui.data(|d| d.get_temp::<f64>(key));
+    let mut value = pending.or(current).unwrap_or(first.beam).clamp(lo, hi);
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 66.).clamp(55., 115.);
+            ui.add(
+                egui::Slider::new(&mut value, lo..=hi)
+                    .clamping(egui::SliderClamping::Edits)
+                    .max_decimals(1)
+                    .custom_formatter(|n, _| {
+                        if current.is_none() && pending.is_none() {
+                            t("inspector.mixed").into()
+                        } else {
+                            format!("{}°", crate::lengths::fmt_number(n))
+                        }
+                    })
+                    .custom_parser(|v| v.trim().trim_end_matches('°').replace(',', ".").parse().ok()),
+            )
+        })
+        .inner
+        .on_hover_text(t("inspector.manual_zoom_hint"));
+    crate::widgets::name(&response, egui::Role::Slider, "Inspector Manual zoom");
+    if response.dragged() {
+        ui.data_mut(|d| d.insert_temp(key, value));
+    } else if response.changed() || response.drag_stopped() && pending.is_some() {
+        ui.data_mut(|d| d.remove::<f64>(key));
+        if current != Some(value) {
+            batch(s, sel.iter().map(|id| step("fixture.update", json!({"id":id,"manual_zoom_deg":value}))).collect());
+        }
+    }
     ui.end_row();
 }
 
@@ -376,6 +460,7 @@ fn kind_fields(ui: &mut Ui, s: &mut Studio, ty: &str, objs: &[&Object], sel: &[I
                     .collect();
                 choice(ui, s, sel, "inspector.mode", "fixture_mode", mode, &modes, "fixture.update", "mode");
             }
+            manual_zoom_row(ui, s, &doc, objs, sel);
             if let Some(v) = field(ui, "inspector.address", "address", addr) {
                 match crate::table::address_args(&v) {
                     Ok((first, extra)) => batch(
@@ -399,20 +484,23 @@ fn kind_fields(ui: &mut Ui, s: &mut Studio, ty: &str, objs: &[&Object], sel: &[I
                     ui.end_row();
                 }
             }
-            num(
+            crate::widgets::prop_label(ui, t("inspector.weight"));
+            let mass = common(objs.iter().map(|o| stagecraft_core::load::own_weight(o)));
+            if let Some(v) = edit_field_hint(
                 ui,
-                s,
-                objs,
-                sel,
-                "inspector.weight",
-                "fixture_weight",
-                |o| match o.kind {
-                    ObjectKind::Fixture { weight_kg, .. } => Some(weight_kg.unwrap_or(0.0)),
-                    _ => None,
-                },
-                "fixture.update",
-                "weight_kg",
-            );
+                egui::Id::unique(("fixture_weight", sel)),
+                &mass.flatten().map(fmt_number).unwrap_or_default(),
+                ui.available_width(),
+                "Inspector Weight",
+                if mass.is_some() { t("rig.unknown") } else { t("inspector.mixed") },
+            ) {
+                if v.trim().is_empty() {
+                    let _ = s.run("load.set_weight", json!({"ids":sel}));
+                } else if let Some(kg) = number_or_error(s, &v) {
+                    let _ = s.run("load.set_weight", json!({"ids":sel,"weight_kg":kg}));
+                }
+            }
+            ui.end_row();
             // Connected load: what counts (the fixture's own or its type's); typing a
             // value sets the fixture's own.
             let power_doc = doc.clone();
@@ -430,8 +518,10 @@ fn kind_fields(ui: &mut Ui, s: &mut Studio, ty: &str, objs: &[&Object], sel: &[I
                 "fixture.update",
                 "power_w",
             );
-            let battery: Vec<bool> =
-                objs.iter().map(|o| stagecraft_core::power::of(&doc, o) == stagecraft_core::power::Power::Battery).collect();
+            let battery: Vec<bool> = objs
+                .iter()
+                .map(|o| stagecraft_core::power::of(&doc, o) == stagecraft_core::power::Power::Battery)
+                .collect();
             let current = battery.first().copied().filter(|b| battery.iter().all(|x| x == b));
             flag(ui, s, sel, "inspector.battery", current, "fixture.update", "battery");
         }
@@ -494,7 +584,15 @@ fn choice(
         .show_ui(ui, |ui| {
             for (v, label) in options {
                 if ui.selectable_label(current.as_deref() == Some(v), label).clicked() {
-                    batch(s, sel.iter().map(|id| step(cmd, json!({ "id": id, arg: v }))).collect());
+                    let steps = sel.iter().map(|id| step(cmd, json!({ "id": id, arg: v }))).collect();
+                    if cmd == "fixture.update"
+                        && matches!(arg, "gdtf" | "mode")
+                        && s.engine.doc().variants.groups.values().any(|g| sel.iter().any(|id| g.members.contains(id)))
+                    {
+                        s.ui.library.designs.replace = steps;
+                    } else {
+                        batch(s, steps);
+                    }
                 }
             }
         });
@@ -1072,7 +1170,8 @@ fn load_section(ui: &mut Ui, doc: &stagecraft_core::Document, o: &Object) {
             | ObjectKind::Batten { .. }
             | ObjectKind::Hoist { .. }
             | ObjectKind::Support { .. }
-    ) || !doc.children(o.id).is_empty();
+    ) || stagecraft_core::array::spec(o).is_some()
+        || !doc.children(o.id).is_empty();
     if !relevant {
         return;
     }
@@ -1088,15 +1187,18 @@ fn load_section(ui: &mut Ui, doc: &stagecraft_core::Document, o: &Object) {
     crate::widgets::section(ui, t("inspector.load"));
     let kg = |v: f64| format!("{v:.1} kg");
     egui::Grid::new("inspector_load").num_columns(2).spacing([6.0, 3.0]).show(ui, |ui| {
+        crate::widgets::prop_label(ui, t("rig.source"));
+        ui.label(stagecraft_core::load::source(o));
+        ui.end_row();
         crate::widgets::prop_label(ui, t("load.own"));
-        ui.label(kg(own));
+        ui.label(if stagecraft_core::load::own_weight(o).is_none() { format!("{} + ?", kg(own)) } else { kg(own) });
         ui.end_row();
         crate::widgets::prop_label(ui, t("load.attached"));
         let text = RichText::new(kg(attached));
         ui.label(if over { text.color(ui.visuals().error_fg_color).strong() } else { text });
         ui.end_row();
         crate::widgets::prop_label(ui, t("load.total"));
-        ui.label(RichText::new(kg(total)).strong());
+        ui.label(RichText::new(if unknown > 0 { format!("{} + ?", kg(total)) } else { kg(total) }).strong());
         ui.end_row();
         if let Some(m) = limit {
             crate::widgets::prop_label(ui, t("load.limit"));
@@ -1108,7 +1210,7 @@ fn load_section(ui: &mut Ui, doc: &stagecraft_core::Document, o: &Object) {
         ui.label(RichText::new(t("load.over")).color(ui.visuals().error_fg_color));
     }
     if unknown > 0 {
-        ui.label(RichText::new(tf("load.unknown", &[("n", &unknown)])).weak());
+        ui.label(RichText::new(tf("load.unknown", &[("n", &unknown)])).color(ui.visuals().warn_fg_color));
     }
 }
 

@@ -18,7 +18,7 @@ pub(super) fn register(r: &mut Registry) {
     r.add("object.delete", Kind::Edit, "Delete objects; children are detached or deleted", delete);
     r.add("object.rename", Kind::Edit, "Rename an object", rename);
     r.add("object.move", Kind::Edit, "Move objects by a world-space offset; attached objects come along", move_by);
-    r.add("object.rotate", Kind::Edit, "Rotate objects about a vertical axis through a pivot", rotate);
+    r.add("object.rotate", Kind::Edit, "Rotate objects about a world axis through a pivot", rotate);
     r.add(
         "object.set_placement",
         Kind::Edit,
@@ -90,6 +90,9 @@ enum ChildPolicy {
 
 #[derive(Deserialize, JsonSchema)]
 struct DeleteArgs {
+    /// Keep removed variant fixtures' DMX slots reserved in this option. Default false.
+    #[serde(default)]
+    reserve_patch: bool,
     ids: Vec<Id>,
     /// What happens to objects attached to a deleted one. Default detach.
     #[serde(default)]
@@ -103,7 +106,13 @@ fn delete(ctx: &mut Ctx, a: DeleteArgs) -> CmdResult {
     let mut doomed: Vec<Id> = Vec::new();
     for &id in &a.ids {
         if a.children == ChildPolicy::Delete {
-            doomed.extend(doc.subtree(id));
+            let group = super::variant::owner(doc, id);
+            let mut stack = vec![id];
+            while let Some(node) = stack.pop() {
+                doomed.push(node);
+                stack
+                    .extend(doc.children(node).into_iter().filter(|child| super::variant::owner(doc, *child) == group));
+            }
         } else {
             doomed.push(id);
         }
@@ -122,11 +131,20 @@ fn delete(ctx: &mut Ctx, a: DeleteArgs) -> CmdResult {
     for (id, w) in &orphans {
         let layer = doc.objects[id].layer;
         let local = local_for_world(doc, w, None, layer);
+        let parent = doc.objects[id].parent.expect("orphan");
+        let external = super::variant::owner(doc, parent) != super::variant::owner(doc, *id)
+            || crate::mounts::constraint(doc, *id).is_some();
         let o = doc.objects.get_mut(id).expect("exists");
+        if external {
+            o.attrs.insert("missing_mount".into(), parent.to_string());
+            o.attrs.insert("missing_mount_local".into(), serde_json::to_string(&o.placement).unwrap());
+        }
         o.parent = None;
         o.placement = local;
     }
+    doc.library.remove_members(&doomed);
     for id in &doomed {
+        super::variant::remove(doc, *id, a.reserve_patch);
         doc.objects.remove(id);
     }
     let dims: Vec<Id> =
@@ -149,12 +167,25 @@ fn rename(ctx: &mut Ctx, a: RenameArgs) -> CmdResult {
     Ok(json!({}))
 }
 
+/// Rules applied to top-level transforms. Row edits reseat props on their destination decks.
+#[derive(Clone, Copy, PartialEq)]
+enum Transform {
+    Move,
+    Rotate,
+    Row,
+}
+
 /// Applies `f` to the world transform of each top-level object and writes back local
 /// placements. Descendants follow because their placements are relative.
 ///
 /// Walls and floors that follow the sketch move by dragging their sketch points instead,
 /// so constraints hold (a fixed corner stays put).
-fn transform_world(doc: &mut Document, ids: &[Id], f: impl Fn(DAffine3) -> DAffine3) -> Result<(), CmdError> {
+fn transform_world(
+    doc: &mut Document,
+    ids: &[Id],
+    mode: Transform,
+    f: impl Fn(DAffine3) -> DAffine3,
+) -> Result<(), CmdError> {
     let (linked, free): (Vec<Id>, Vec<Id>) =
         top_level(doc, ids).into_iter().partition(|id| doc.objects[id].sketch.is_some());
     if !linked.is_empty() {
@@ -186,6 +217,15 @@ fn transform_world(doc: &mut Document, ids: &[Id], f: impl Fn(DAffine3) -> DAffi
             (o.parent, o.layer)
         };
         let local = local_for_world(doc, &f(w), parent, layer);
+        // Row edits reseat props on their destination deck after translation.
+        let local = if mode == Transform::Row
+            && crate::props::spec(&doc.objects[&id]).is_some()
+            && matches!(crate::mounts::constraint(doc, id), Some(crate::mounts::Constraint::Surface { .. }))
+        {
+            local
+        } else {
+            crate::mounts::constrain(doc, id, local, mode == Transform::Rotate)
+        };
         doc.objects.get_mut(&id).expect("exists").placement = local;
     }
     Ok(())
@@ -202,16 +242,26 @@ fn move_by(ctx: &mut Ctx, a: MoveArgs) -> CmdResult {
     ensure_exists(ctx.doc(), &a.ids)?;
     super::annotate::ensure_unlocked(ctx.doc(), &a.ids)?;
     let t = DAffine3::from_translation(DVec3::from_array(a.delta));
-    transform_world(ctx.doc_mut(), &a.ids, |w| t * w)?;
+    transform_world(ctx.doc_mut(), &a.ids, Transform::Move, |w| t * w)?;
     Ok(json!({}))
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum RotationAxis {
+    X,
+    Y,
+    Z,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RotateArgs {
+    /// World axis, default z.
+    axis: Option<RotationAxis>,
     ids: Vec<Id>,
-    /// Degrees, counter-clockwise seen from above.
+    /// Degrees, counter-clockwise looking from the positive axis toward the pivot.
     angle: f64,
-    /// World point the vertical axis goes through, mm. Default: the centre of the
+    /// World point the axis goes through, mm. Default: the centre of the
     /// objects' positions.
     pivot: Option<P3>,
 }
@@ -228,10 +278,18 @@ fn rotate(ctx: &mut Ctx, a: RotateArgs) -> CmdResult {
             sum / tops.len().max(1) as f64
         }
     };
+    let axis = match a.axis.unwrap_or(RotationAxis::Z) {
+        RotationAxis::X => DVec3::X,
+        RotationAxis::Y => DVec3::Y,
+        RotationAxis::Z => DVec3::Z,
+    };
+    if axis != DVec3::Z && a.ids.iter().any(|id| doc.objects[id].sketch.is_some()) {
+        return Err(CmdError::invalid_args("Sketch objects can only rotate around Z"));
+    }
     let r = DAffine3::from_translation(pivot)
-        * DAffine3::from_quat(DQuat::from_rotation_z(a.angle.to_radians()))
+        * DAffine3::from_quat(DQuat::from_axis_angle(axis, a.angle.to_radians()))
         * DAffine3::from_translation(-pivot);
-    transform_world(ctx.doc_mut(), &a.ids, |w| r * w)?;
+    transform_world(ctx.doc_mut(), &a.ids, Transform::Rotate, |w| r * w)?;
     Ok(json!({ "pivot": pivot.to_array() }))
 }
 
@@ -247,13 +305,15 @@ struct SetPlacementArgs {
 fn set_placement(ctx: &mut Ctx, a: SetPlacementArgs) -> CmdResult {
     object(ctx.doc(), a.id)?;
     super::annotate::ensure_unlocked(ctx.doc(), &[a.id])?;
-    let o = ctx.doc_mut().objects.get_mut(&a.id).expect("checked");
+    let mut next = ctx.doc().objects[&a.id].placement;
     if let Some(p) = a.position {
-        o.placement.position = p;
+        next.position = p;
     }
     if let Some(r) = a.rotation {
-        o.placement.rotation = r;
+        next.rotation = r;
     }
+    let next = crate::mounts::constrain(ctx.doc(), a.id, next, a.position.is_none());
+    ctx.doc_mut().objects.get_mut(&a.id).expect("checked").placement = next;
     // Sketch-backed walls and floors keep only their height; x, y and rotation come
     // from the sketch.
     crate::sketch::sync_objects(ctx.doc_mut(), &[a.id]);
@@ -310,7 +370,11 @@ fn attach(ctx: &mut Ctx, a: AttachArgs) -> CmdResult {
     let doc = ctx.doc();
     ensure_exists(doc, &a.ids)?;
     object(doc, a.parent)?;
+    super::annotate::ensure_unlocked(doc, &a.ids)?;
     for &id in &a.ids {
+        if doc.objects[&id].attrs.contains_key(crate::array::ATTR) {
+            return Err(CmdError::invalid_args("use array.rehang to change array hardware"));
+        }
         if doc.objects[&id].sketch.is_some() {
             return Err(CmdError::invalid(format!(
                 "{} follows the layer sketch and cannot hang on another object; sketch.unlink it first",
@@ -328,6 +392,8 @@ fn attach(ctx: &mut Ctx, a: AttachArgs) -> CmdResult {
         let local =
             if a.keep_world { local_for_world(doc, &w, Some(a.parent), layer) } else { doc.objects[id].placement };
         let o = doc.objects.get_mut(id).expect("exists");
+        o.attrs.remove("missing_mount");
+        o.attrs.remove("missing_mount_local");
         o.parent = Some(a.parent);
         o.placement = local;
     }
@@ -341,8 +407,12 @@ struct DetachArgs {
 
 fn detach(ctx: &mut Ctx, a: DetachArgs) -> CmdResult {
     ensure_exists(ctx.doc(), &a.ids)?;
+    super::annotate::ensure_unlocked(ctx.doc(), &a.ids)?;
     let doc = ctx.doc_mut();
     for id in &a.ids {
+        let attrs = &mut doc.objects.get_mut(id).unwrap().attrs;
+        attrs.remove("missing_mount");
+        attrs.remove("missing_mount_local");
         if doc.objects[id].parent.is_none() {
             continue;
         }
@@ -367,6 +437,10 @@ struct DuplicateArgs {
 }
 
 fn duplicate(ctx: &mut Ctx, a: DuplicateArgs) -> CmdResult {
+    duplicate_with(ctx, a, Transform::Move)
+}
+
+fn duplicate_with(ctx: &mut Ctx, a: DuplicateArgs, mode: Transform) -> CmdResult {
     ensure_exists(ctx.doc(), &a.ids)?;
     let doc = ctx.doc();
     let layer = a.layer.as_deref().map(|l| layer_or_default(doc, Some(l))).transpose()?;
@@ -401,7 +475,23 @@ fn duplicate(ctx: &mut Ctx, a: DuplicateArgs) -> CmdResult {
         doc.objects.insert(o.id, o);
     }
     let t = DAffine3::from_translation(DVec3::from_array(a.offset));
-    transform_world(doc, &new_tops, |w| t * w)?;
+    transform_world(doc, &new_tops, mode, |w| t * w)?;
+    doc.library.duplicate_instances(&map);
+    for group in doc.variants.groups.values_mut() {
+        let copies: Vec<_> = map.iter().filter_map(|(id, copy)| group.members.contains(id).then_some(*copy)).collect();
+        group.members.extend(copies);
+    }
     let pairs: HashMap<String, Id> = map.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
     Ok(json!({ "ids": new_tops, "map": pairs }))
+}
+
+pub(super) fn repeat(ctx: &mut Ctx, id: Id, offset: P3) -> CmdResult {
+    duplicate_with(ctx, DuplicateArgs { ids: vec![id], offset, layer: None }, Transform::Row)
+}
+pub(super) fn prune(ctx: &mut Ctx, ids: Vec<Id>) -> CmdResult {
+    delete(ctx, DeleteArgs { ids, children: ChildPolicy::Delete, reserve_patch: false })
+}
+pub(super) fn shift(doc: &mut Document, id: Id, offset: P3) -> Result<(), CmdError> {
+    let t = DAffine3::from_translation(DVec3::from_array(offset));
+    transform_world(doc, &[id], Transform::Row, |w| t * w)
 }

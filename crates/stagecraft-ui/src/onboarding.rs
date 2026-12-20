@@ -60,42 +60,20 @@ pub fn show(ctx: &egui::Context, s: &mut Studio) {
     }
     let c = theme::tokens(ctx.theme() == egui::Theme::Dark);
     let id = egui::Id::unique("tutorial_offer");
-    let frame = egui::Frame::NONE
-        .fill(c.pal_bg)
-        .stroke(egui::Stroke::new(1.0, c.pal_border))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::same(20))
-        .shadow(egui::Shadow { offset: [0, 14], blur: 36, spread: 0, color: c.shadow });
+    let frame = crate::dialog_ui::frame(ctx);
     let mut answer = None;
     egui::Area::new(id).order(egui::Order::Foreground).anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -40.0)).show(
         ctx,
         |ui| {
             frame.show(ui, |ui| {
                 ui.set_width(340.0);
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
-                    crate::icons::paint(ui, r, "graduation-cap", 24.0, c.accent);
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(t("offer.title")).font(theme::bold(15.0)).color(c.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (rect, r) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::click());
-                        crate::icons::paint(ui, rect, "x", 16.0, if r.hovered() { c.text } else { c.text2 });
-                        let r = r.on_hover_text(t("offer.later"));
-                        crate::widgets::name(&r, egui::Role::Button, "Close tutorial offer");
-                        if r.clicked() {
-                            answer = Some(TutorialOffer::Later);
-                        }
-                    });
-                });
-                ui.add_space(8.0);
+                if crate::dialog_ui::header(ui, t("offer.title"), "graduation-cap", "Close tutorial offer") {
+                    answer = Some(TutorialOffer::Later);
+                }
                 ui.label(RichText::new(t("offer.text")).color(c.text2));
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    let start = egui::Button::new(RichText::new(t("offer.start")).color(c.on_accent).strong())
-                        .fill(c.accent)
-                        .corner_radius(5.0)
-                        .min_size(vec2(0.0, 24.0));
-                    let r = ui.add(start);
+                    let r = crate::dialog_ui::primary(ui, t("offer.start"), true);
                     crate::widgets::name(&r, egui::Role::Button, "Start tutorial");
                     if r.clicked() {
                         answer = Some(TutorialOffer::Started);
