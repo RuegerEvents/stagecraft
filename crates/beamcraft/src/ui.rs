@@ -304,7 +304,7 @@ impl App {
         let orbit = fit(&session.lock().unwrap(), 1.);
         Self {
             session,
-            renderer: Renderer::new(&rs.device, &rs.queue),
+            renderer: Renderer::rig(&rs.device, &rs.queue),
             rs,
             scene: None,
             orbit,
@@ -418,10 +418,11 @@ impl App {
         let drift = settings.haze > 0. && settings.wisps > 0. && settings.speed > 0.;
         let moving = navigating || playing || self.animated || s.input.running();
         let pass = self.refinement.plan(ui.ctx(), s, [w, h], moving, drift);
-        // A camera move or an instantaneous look change invalidates only
-        // subpixel history. Keep Studio's volumetrics and shadow passes
-        // identical from the first centred sample to the settled frame.
-        self.renderer.effects.counts[2] = if settings.mode == Mode::Studio { 1. } else { 0. };
+        // Motion takes fewer steps through the haze and draws broad washes at
+        // half size. Drifting haze never settles, but its frames are averaged
+        // over subpixel samples. A view at rest gets the full integration.
+        let settled = matches!(pass, refine::Pass::Sample(_)) && !drift;
+        self.renderer.effects.counts[2] = if settled { 1. } else { 0. };
         self.renderer.effects.counts[3] = 0.5;
         self.renderer.jitter = glam::Vec2::ZERO;
         if let refine::Pass::Sample(i) = pass {

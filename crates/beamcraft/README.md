@@ -272,7 +272,8 @@ other scenery. Its geometry remains in the scene.
 In Live and Studio, open **Surface lighting** for these controls.
 
 - **Shadows** uses a 512 × 512 depth map from each selected light. Focus and Live
-  prioritize up to eight of the strongest emitters and Studio up to 24.
+  prioritize up to eight of the strongest emitters and Studio up to 128.
+  A Studio view at rest takes further lights in additional passes.
   A challenger must exceed a retained light's power by 25% to displace it.
   The main horizontal deck also has a permanent 2048 × 2048 footprint made
   from its triangles. This blocks direct light through the deck even when
@@ -304,9 +305,14 @@ Glow emits from the lens only. Live and Studio share the projection and
 shadow map for compact groups of eight or more parallel cells with matching
 colours and levels. Their individual lens surfaces remain visible.
 
-For more than 64 projections with haze in Studio, broad unmasked washes
-use half the width and height with depth-aware upsampling. Lenses, narrow
-spots, gobos, iris cuts, geometry and the UI stay at native resolution.
+Studio takes fewer steps through the haze while something moves: the camera,
+the haze, a cue, live DMX or an effect. With more than 64 projections, the
+haze of broad unmasked washes is then drawn at half the width and height with
+depth-aware upsampling. Their light on surfaces, lenses, narrow spots, gobos,
+iris cuts, geometry and the UI stay at native resolution. Drifting haze averages
+its frames over four subpixel samples. Set haze speed to zero for the full
+integration at rest. PNG and MP4 exports in offline or maximum quality always
+use it.
 The beam profile uses GDTF luminous flux, beam and field angles, distance,
 zoom and surface incidence. Exposure is relative. These previews are not
 calibrated lux measurements. The reflection pass has no wall mirrors or

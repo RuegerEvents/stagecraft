@@ -164,6 +164,27 @@ fn review_rig() {
     capture("CloseStrobe", Mode::Studio, "Strobe ABL", -0.53, false, false);
     capture("CloseBar", Mode::Studio, "T-PIX", -0.37, false, false);
     capture("TitanLive", Mode::Live, "Titan Tube", 0.15, false, false);
+    // Every head moves, so no shadow map can be reused.
+    capture("Moving", Mode::Studio, "", 0.21, true, false);
+    let mut ms = vec![];
+    for frame in 0..35 {
+        for d in rig.lock().unwrap().units.iter_mut().filter_map(|u| u.device.as_mut()) {
+            for i in 0..d.runtime.channels.len() {
+                if matches!(d.runtime.channels[i].patch.attribute.as_str(), "Pan" | "Tilt") {
+                    let max = d.runtime.channels[i].max;
+                    d.set(i, max / 2 + max / 400 * frame).unwrap();
+                }
+            }
+        }
+        let start = Instant::now();
+        h.step();
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        if frame >= 5 {
+            ms.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+    }
+    ms.sort_by(f64::total_cmp);
+    println!("Moving: {:.2} ms median, {:.2} ms p95", ms[15], ms[28]);
 }
 
 #[test]
@@ -263,6 +284,84 @@ fn opaque_deck_and_throw() {
     let house = shot(6000., 1., 0, 0.);
     assert!(house.get_pixel(328, 218)[0] > dark.get_pixel(328, 218)[0] + 35);
     assert_eq!(session.lock().unwrap().units[0].device.as_ref().unwrap().frame, before);
+}
+
+/// The cheaper frames shown in motion must not differ visibly from the view at rest.
+#[test]
+#[ignore = "native wgpu adapter and optional BEAMCRAFT_RIG"]
+fn motion_matches_the_view_at_rest() {
+    let mut scene = Session::optics_demo();
+    if let Some(path) = std::env::var_os("BEAMCRAFT_RIG") {
+        scene.open(&PathBuf::from(path)).unwrap();
+        for d in scene.units.iter_mut().filter_map(|u| u.device.as_mut()) {
+            for i in 0..d.runtime.channels.len() {
+                let ch = &d.runtime.channels[i];
+                let level = match ch.patch.attribute.as_str() {
+                    "Dimmer" => Some(ch.max),
+                    "Shutter1" => ch.shutter_level(true),
+                    _ => None,
+                };
+                if let Some(level) = level {
+                    d.set(i, level).unwrap();
+                }
+            }
+        }
+    }
+    // Stand still, so that both frames show the same moment.
+    for d in scene.units.iter_mut().filter_map(|u| u.device.as_mut()) {
+        for i in 0..d.runtime.channels.len() {
+            let ch = &d.runtime.channels[i];
+            let raw = ch.read(&d.breaks()).unwrap();
+            let still = if ch.active_attribute(raw).ends_with("WheelSpin") { 0 } else { ch.default };
+            if ch.patch.attribute.ends_with("PosRotate") || ch.active_attribute(raw).ends_with("WheelSpin") {
+                d.set(i, still).unwrap();
+            }
+        }
+    }
+    scene.preview.mode = Mode::Studio;
+    scene.preview.speed = 0.;
+    let rs = egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone());
+    let session = Arc::new(Mutex::new(scene));
+    let app = App::new(egui::Context::default(), rs, session.clone());
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(fixturecraft::ui::setup)
+        .with_size(egui::vec2(1280., 720.))
+        .renderer(renderer)
+        .build_ui_state(
+            |ui, a: &mut App| {
+                let s = a.session.clone();
+                a.view(ui, &mut s.lock().unwrap(), false)
+            },
+            app,
+        );
+    h.step();
+    h.state_mut().orbit.distance *= 0.7;
+    h.step();
+    assert_eq!(h.state().refinement.count, 0);
+    let moving = h.render().unwrap();
+    for _ in 0..40 {
+        h.step();
+    }
+    assert_eq!(h.state().refinement.count, export::Quality::Offline.samples());
+    let rest = h.render().unwrap();
+    if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
+        moving.save(PathBuf::from(&dir).join("InMotion.png")).unwrap();
+        rest.save(PathBuf::from(&dir).join("AtRest.png")).unwrap();
+    }
+    let (mut sum, mut visible) = (0u64, 0);
+    for (a, b) in moving.pixels().zip(rest.pixels()) {
+        let d = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+        sum += u64::from(d);
+        visible += u32::from(d > 25);
+    }
+    let pixels = moving.width() * moving.height();
+    let (mean, visible) = (sum as f64 / f64::from(pixels), f64::from(visible) / f64::from(pixels));
+    println!("Motion differs by {mean:.2}/255 on average and visibly in {:.2} % of the pixels", visible * 100.);
+    assert!(mean < 1.5 && visible < 0.02);
 }
 
 #[test]
@@ -595,13 +694,25 @@ fn studio_refines_and_restarts_after_camera_and_light_changes() {
         );
     let assert_studio_frame = |app: &App| {
         assert_eq!(app.renderer.settings.mode, Mode::Studio);
-        assert_eq!(app.renderer.effects.counts[2..], [1., 0.5]);
+        assert_eq!(app.renderer.effects.counts[2..], [0., 0.5], "motion takes the short integration");
         assert_eq!(app.renderer.jitter, glam::Vec2::ZERO);
         assert_eq!(app.refinement.count, 0);
     };
+    // Step to the first subpixel sample, then to the finished picture.
+    let settle = |h: &mut egui_kittest::Harness<'_, App>| {
+        for _ in 0..28 {
+            h.step();
+            if h.state().refinement.count == 1 {
+                assert_eq!(h.state().renderer.effects.counts[2], 1., "a view at rest gets the full integration");
+                h.run_steps(8);
+                return;
+            }
+        }
+        panic!("the view did not settle");
+    };
     h.step();
     assert_studio_frame(h.state());
-    h.run_steps(28);
+    settle(&mut h);
     assert_eq!(h.state().refinement.count, 4);
     let image = h.render().unwrap();
     if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
@@ -613,7 +724,7 @@ fn studio_refines_and_restarts_after_camera_and_light_changes() {
     h.event(egui::Event::Zoom(1.1));
     h.run_steps(2);
     assert_studio_frame(h.state());
-    h.run_steps(28);
+    settle(&mut h);
     assert_eq!(h.state().refinement.count, 4);
     let zoomed = h.render().unwrap();
     assert!(image != zoomed);
@@ -637,7 +748,7 @@ fn studio_refines_and_restarts_after_camera_and_light_changes() {
     assert_studio_frame(h.state());
     let recalled = h.render().unwrap();
     assert!(recalled != blackout);
-    h.run_steps(28);
+    settle(&mut h);
     assert_eq!(h.state().refinement.count, 4);
     let settled = h.render().unwrap();
     if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {

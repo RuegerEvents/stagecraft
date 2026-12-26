@@ -547,7 +547,13 @@ fn illuminate(s:Ray,p:vec2i,i:i32,ro:vec3f,rd:vec3f,z:f32)->vec3f {
 
 // Intersect the viewing ray with the expanding beam, then integrate only
 // the interval between the aperture, opaque geometry, floor and exit face.
-@fragment fn volume(s:Ray) -> @location(0) vec4f {
+@fragment fn volume(s:Ray) -> @location(0) vec4f { return transport(s,s.aperture.w>0.,s.aperture.w==0.,true); }
+
+// Broad washes scatter in the small pass. Their light on surfaces stays at
+// native resolution, where the edges of the scenery are.
+@fragment fn surfaces(s:Ray) -> @location(0) vec4f { return transport(s,false,true,false); }
+
+fn transport(s:Ray,reduced:bool,receivers:bool,air:bool) -> vec4f {
     let eye = camera.eye_floor.xyz;
     let rd = normalize(s.point-eye);
     let ro = eye-s.origin.xyz;
@@ -565,7 +571,7 @@ fn illuminate(s:Ray,p:vec2i,i:i32,ro:vec3f,rd:vec3f,z:f32)->vec3f {
     let discr = b*b-a*c;
 
     let dimensions=textureDimensions(depth);
-    let factor=select(vec2f(1.),vec2f(dimensions)/vec2f(max(dimensions/2u,vec2u(1u))),s.aperture.w>0.);
+    let factor=select(vec2f(1.),vec2f(dimensions)/vec2f(max(dimensions/2u,vec2u(1u))),reduced);
     if discr<=0. { discard; }
     let p=vec2i(s.clip.xy*factor);
     let samples=coverage(p);
@@ -574,7 +580,7 @@ fn illuminate(s:Ray,p:vec2i,i:i32,ro:vec3f,rd:vec3f,z:f32)->vec3f {
     let cosine=dot(rd,camera.forward_mode.xyz);
     let z=5./max(0.000001,depth_sample*cosine);
     var surface=vec3f(0.);
-    if camera.effect.y>0. && depth_sample>0. {
+    if receivers && camera.effect.y>0. && depth_sample>0. {
         if samples.edge {
             for(var i=0;i<4;i++){
                 if depths[i]>0. {
@@ -586,7 +592,7 @@ fn illuminate(s:Ray,p:vec2i,i:i32,ro:vec3f,rd:vec3f,z:f32)->vec3f {
         }
     }
     let tint=white*s.color_mask.rgb*s.power;
-    if (camera.atmosphere.x==0. && camera.counts.y==0.) || camera.forward_mode.w==0. ||
+    if !air || (camera.atmosphere.x==0. && camera.counts.y==0.) || camera.forward_mode.w==0. ||
        (camera.forward_mode.w<1.5 && s.aperture.z==0.) {
         return vec4f(tint*surface,depth_sample);
     }

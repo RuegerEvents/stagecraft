@@ -369,6 +369,7 @@ pub struct Renderer {
     motion: Vec<projection::Motion>,
     post: post::Pass,
     volume: wgpu::RenderPipeline,
+    surfaces: wgpu::RenderPipeline,
     resolve_wash: wgpu::RenderPipeline,
     depth_layout: wgpu::BindGroupLayout,
     picture_layout: wgpu::BindGroupLayout,
@@ -412,6 +413,12 @@ impl Renderer {
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self::with_shadows(device, queue, 24, 512)
+    }
+
+    /// For a whole rig. Enough shadow maps that most lights keep their own,
+    /// so walls stay opaque without drawing the maps in turns every frame.
+    pub fn rig(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::with_shadows(device, queue, 128, 512)
     }
 
     pub fn offline(device: &wgpu::Device, queue: &wgpu::Queue, maximum: bool) -> Self {
@@ -614,7 +621,7 @@ impl Renderer {
             operation: BlendOperation::Add,
         };
         let pipeline = |vs, fs, buffers: &[Option<VertexBufferLayout>], light: bool, mirror: bool| {
-            let volume = fs == "volume";
+            let volume = matches!(fs, "volume" | "surfaces");
             let composite = volume || matches!(fs, "reflection" | "resolve_wash" | "contact" | "mist");
             let mut targets = vec![Some(ColorTargetState {
                 format: HDR,
@@ -658,7 +665,7 @@ impl Renderer {
                 primitive: PrimitiveState {
                     // A reflected camera reverses winding. Draw one shell per light.
                     cull_mode: match (fs, mirror) {
-                        ("volume", _) | ("haze", true) => Some(Face::Front),
+                        ("volume" | "surfaces", _) | ("haze", true) => Some(Face::Front),
                         ("haze", false) => Some(Face::Back),
                         _ => None,
                     },
@@ -703,6 +710,7 @@ impl Renderer {
         let light = pipeline("cone", "haze", &light_layout, true, false);
         let mirror_light = pipeline("cone", "haze", &light_layout, true, true);
         let volume = pipeline("cone", "volume", &light_layout, true, false);
+        let surfaces = pipeline("cone", "surfaces", &light_layout, true, false);
         let resolve_wash = pipeline("screen", "resolve_wash", &[], true, false);
         Self {
             highlight: None,
@@ -724,6 +732,7 @@ impl Renderer {
             motion: vec![],
             post: post::Pass::new(device, &binding),
             volume,
+            surfaces,
             resolve_wash,
             depth_layout,
             picture_layout,
@@ -1167,6 +1176,12 @@ impl Renderer {
                 // Exit faces of the closed volume, including cameras inside the cone.
                 pass.draw(0..240, 0..full);
                 pass.draw(252..492, 0..full);
+            }
+            if wash && project {
+                pass.set_pipeline(&self.surfaces);
+                pass.set_vertex_buffer(0, self.lights.0.as_ref().unwrap().slice(..));
+                pass.draw(0..240, full..projected);
+                pass.draw(252..492, full..projected);
             }
             if let Some(composite) = &resolved {
                 pass.set_pipeline(&self.resolve_wash);
