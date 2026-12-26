@@ -7,7 +7,10 @@ mod receiver;
 mod tests;
 mod wire;
 
-use crate::rig::Unit;
+use crate::{
+    rig::Unit,
+    take::{Levels, Player, Take},
+};
 use receiver::{Receiver, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +19,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -175,6 +179,13 @@ pub struct Snapshot {
     pub error: Option<String>,
 }
 
+impl Snapshot {
+    /// None without a route, Some(None) before the first frame.
+    fn levels(&self, universe: u32) -> Option<Option<&Levels>> {
+        Some(self.universes.get(&universe)?.source.as_ref().map(|s| &s.levels))
+    }
+}
+
 pub fn interfaces() -> Result<Vec<(String, Ipv4Addr)>, String> {
     let mut list = Vec::new();
     for nic in if_addrs::get_if_addrs().map_err(|e| e.to_string())? {
@@ -191,7 +202,19 @@ pub struct Input {
     pub config: Config,
     pub snapshot: Snapshot,
     receiver: Option<Receiver>,
+    playback: Option<Playback>,
+    /// A take that ended, waiting for the show to store it.
+    pub finished: Option<Take>,
     key: String,
+}
+
+/// A recorded take in place of the network.
+struct Playback {
+    name: String,
+    start: Instant,
+    player: Player,
+    /// Follow the recorded camera until the operator takes over.
+    follow: bool,
 }
 
 impl Input {
@@ -206,6 +229,8 @@ impl Input {
             config: Config::for_rig(units, Protocol::Sacn),
             snapshot: Snapshot::default(),
             receiver: None,
+            playback: None,
+            finished: None,
             key: "demo".into(),
         }
     }
@@ -242,8 +267,72 @@ impl Input {
         Ok(())
     }
 
+    /// The rig follows the network or a take. Local controls are locked.
     pub fn running(&self) -> bool {
+        self.receiver.is_some() || self.playback.is_some()
+    }
+
+    pub fn receiving(&self) -> bool {
         self.receiver.is_some()
+    }
+
+    pub fn record(&mut self) -> Result<(), String> {
+        if self.recording().is_some() {
+            return Err("Already recording".into());
+        }
+        self.receiver.as_ref().ok_or("Start DMX input before recording")?.record();
+        Ok(())
+    }
+
+    pub fn recording(&self) -> Option<Duration> {
+        self.receiver.as_ref()?.with_recorder(|r| Some(r.as_ref()?.elapsed(Instant::now())))
+    }
+
+    pub fn finish_recording(&mut self) -> bool {
+        let now = Instant::now();
+        let take = self.receiver.as_ref().and_then(|r| r.with_recorder(Option::take)).map(|r| r.finish(now));
+        let done = take.is_some();
+        self.finished = take.or(self.finished.take());
+        done
+    }
+
+    /// Note the camera while recording.
+    pub fn record_camera(&self, pose: stagecraft_mvr::link::Camera) {
+        if let Some(r) = &self.receiver {
+            r.with_recorder(|r| {
+                if let Some(r) = r {
+                    r.camera(pose, Instant::now());
+                }
+            });
+        }
+    }
+
+    pub fn play(&mut self, name: &str, take: Arc<Take>, units: &mut [Unit]) -> Result<(), String> {
+        if self.receiving() {
+            return Err("Stop DMX input before playing a recording".into());
+        }
+        self.stop(units);
+        let start = Instant::now();
+        self.playback = Some(Playback { name: name.into(), start, player: Player::new(take), follow: true });
+        self.sync(units);
+        Ok(())
+    }
+
+    /// Name, position and length in seconds.
+    pub fn playing(&self) -> Option<(&str, f64, f64)> {
+        let p = self.playback.as_ref()?;
+        Some((&p.name, p.start.elapsed().as_secs_f64(), p.player.take.seconds()))
+    }
+
+    pub fn playback_camera(&self) -> Option<stagecraft_mvr::link::Camera> {
+        let p = self.playback.as_ref().filter(|p| p.follow && p.player.take.has_moves())?;
+        p.player.take.camera(p.start.elapsed().as_secs_f64())
+    }
+
+    pub fn release_camera(&mut self) {
+        if let Some(p) = &mut self.playback {
+            p.follow = false;
+        }
     }
 
     pub fn start(&mut self, config: Config, units: &mut [Unit]) -> Result<(), String> {
@@ -256,7 +345,9 @@ impl Input {
         Ok(())
     }
     pub fn stop(&mut self, units: &mut [Unit]) {
+        self.finish_recording();
         self.receiver = None;
+        self.playback = None;
         self.snapshot = Snapshot::default();
         for u in units {
             u.live = None;
@@ -265,7 +356,19 @@ impl Input {
     pub fn sync(&mut self, units: &mut [Unit]) {
         if let Some(r) = &self.receiver {
             self.snapshot = r.snapshot();
-            apply(&self.snapshot, units);
+            let full = r.with_recorder(|r| r.as_ref().is_some_and(|r| r.full(Instant::now())));
+            apply(|n| self.snapshot.levels(n), units);
+            if full {
+                self.finish_recording();
+            }
+        } else if let Some(p) = &mut self.playback {
+            let at = p.start.elapsed().as_secs_f64();
+            if at >= p.player.take.seconds() {
+                self.stop(units);
+            } else {
+                p.player.seek(at);
+                apply_take(&p.player, units);
+            }
         }
     }
 
@@ -305,16 +408,25 @@ impl Input {
         let interfaces: Vec<_> =
             interfaces().unwrap_or_default().into_iter().map(|(name, ip)| json!({"name":name,"ip":ip})).collect();
         json!({
-            "running":self.running(),"interface":self.config.interface,"preview":self.config.preview,
+            "running":self.receiving(),"recording_s":self.recording().map(|d|d.as_secs_f64()),
+            "playing":self.playing().map(|(name,at,length)|json!({"name":name,"at_s":at,"length_s":length})),"interface":self.config.interface,"preview":self.config.preview,
             "interfaces":interfaces,"routes":routes,"ignored":self.snapshot.ignored,
             "unmapped":self.snapshot.unmapped,"error":self.snapshot.error
         })
     }
 }
 
+/// Put the levels of a take on the rig, as live input does.
+pub fn apply_take(player: &Player, units: &mut [Unit]) {
+    apply(|n| player.universe(n).map(Some), units);
+}
+
 // MVR break 0 addresses the first GDTF break. Keep unpatched and unmapped
 // bytes at their local values. Never spill into another universe implicitly.
-fn apply(snapshot: &Snapshot, units: &mut [Unit]) {
+//
+// The source gives None for a universe without a route, and Some(None) for
+// one that waits for its first frame.
+fn apply<'a>(source: impl Fn(u32) -> Option<Option<&'a Levels>>, units: &mut [Unit]) {
     for u in units {
         let Some(device) = u.device.as_ref() else { continue };
         // Some exporters use one-based breaks. Switch only with evidence
@@ -327,15 +439,15 @@ fn apply(snapshot: &Snapshot, units: &mut [Unit]) {
             if address.absolute == 0 {
                 continue;
             }
-            let Some(line) = snapshot.universes.get(&address.universe()) else { continue };
+            let Some(line) = source(address.universe()) else { continue };
             let index = (address.dmx_break - base) as usize;
             let Some(local) = device.frame.get(index) else { continue };
             if local.is_empty() {
                 continue;
             }
             let live = u.live.get_or_insert_with(|| device.clone());
-            if let Some(source) = &line.source {
-                let slots = &source.levels[address.address() as usize - 1..];
+            if let Some(levels) = line {
+                let slots = &levels[address.address() as usize - 1..];
                 let count = slots.len().min(local.len());
                 live.frame[index][..count].copy_from_slice(&slots[..count]);
             }

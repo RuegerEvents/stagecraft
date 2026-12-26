@@ -1,7 +1,7 @@
 mod desk;
 pub(crate) mod export;
 mod refine;
-mod rehearsal;
+pub(crate) mod rehearsal;
 use crate::Session;
 use craft_dialogs::{Answer, Dialogs, FileDialog, Message, MessageButtons, MessageLevel, MessageResult, Wake};
 use egui::{Color32, RichText, Ui};
@@ -385,6 +385,7 @@ impl App {
             self.scene.as_ref()?.pick_surface(s, eye, ray).map(|(_, d)| d)
         });
         if navigating {
+            s.input.release_camera();
             s.show.flight = None;
         }
         s.show.current = Some(crate::show::pose(&self.orbit));
@@ -647,6 +648,7 @@ impl App {
                             rehearsal::Request::Open,
                         );
                     }
+                    ui.separator();
                     if ui.button("Fit rig").clicked() {
                         self.fit_all = true;
                     }
@@ -657,7 +659,9 @@ impl App {
                         self.toggle_fullscreen(ui);
                     }
                     ui.checkbox(&mut self.labels, "Fixture IDs");
+                    ui.separator();
                     self.input.button(ui, &s.input);
+                    self.rehearsal.record_button(ui, s, &mut self.error);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mode_button = egui::ComboBox::from_id_salt("render_mode")
                             .width(100.)
@@ -704,7 +708,7 @@ impl App {
             let status = s.video.status();
             egui::Panel::top("export_progress").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!("MP4 export  ·  {} / {} frames", status["frames"], status["total"]));
+                    ui.label(format!("MP4 export  ·  {}", rehearsal::progress(&status)));
                     if status["state"] == "running" && ui.small_button("Cancel export").clicked() {
                         s.video.cancel();
                     }
@@ -761,6 +765,9 @@ impl App {
                     self.stage_view = true;
                 }
                 self.rehearsal.show(ui, s, &mut self.dialogs, &mut self.error);
+                if std::mem::take(&mut self.rehearsal.input_requested) {
+                    self.input.open();
+                }
                 if self.rehearsal.tab != 0 {
                     return;
                 }
@@ -931,8 +938,36 @@ mod tests {
         }
         h.run_steps(12);
         save("Monitor", h.render().unwrap());
+        {
+            use egui_kittest::kittest::Queryable;
+            h.state_mut().input.open = false;
+            h.get_by_label("Record").click();
+            h.run_steps(3);
+            for seq in 5..=20 {
+                frame[4] = seq * 10;
+                udp.send_to(&packets::artnet(0, seq, &frame), (Ipv4Addr::LOCALHOST, art_port)).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if seq == 12 {
+                    h.state_mut().orbit.yaw += 0.4;
+                }
+                h.step();
+            }
+            save("Recording", h.render().unwrap());
+            h.get_by_label_contains("Stop  0:").click();
+            h.run_steps(4);
+            h.get_by_label("Take 1");
+            save("Recorded", h.render().unwrap());
+            let s = session.lock().unwrap();
+            let take = &s.show.takes["Take 1"];
+            assert!(take.universes() == 2 && take.has_moves() && take.seconds() > 0.3);
+            let mut player = crate::take::Player::new(take.clone());
+            player.seek(take.seconds());
+            assert_eq!(player.universe(1).unwrap()[4], 200);
+            player.seek(0.);
+            assert_eq!((player.universe(1).unwrap()[4], player.universe(2).unwrap()[0]), (213, 180));
+        }
         let mut s = session.lock().unwrap();
-        assert_eq!(s.units[0].live.as_ref().unwrap().frame[0][4], 213);
+        assert_eq!(s.units[0].live.as_ref().unwrap().frame[0][4], 200);
         assert_eq!(s.units[6].live.as_ref().unwrap().frame[1][0], 180);
         s.execute("dmx_stop", &serde_json::json!({})).unwrap();
     }

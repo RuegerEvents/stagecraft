@@ -604,7 +604,7 @@ impl Panel {
                     }
                     if !dirty {
                         if !xml::children(tag).is_empty() {
-                            ui.menu_button("Add…", |ui| {
+                            crate::ui::menu_button(ui, "Add", |ui| {
                                 for child in xml::children(tag) {
                                     if ui.button(*child).clicked() {
                                         add = Some(child.to_string());

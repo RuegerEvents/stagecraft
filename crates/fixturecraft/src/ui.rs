@@ -42,6 +42,20 @@ pub fn setup(ctx: &egui::Context) {
     });
 }
 
+/// A button that opens a menu, marked by a triangle. Actions have none, and
+/// titles that end in "…" open a dialog.
+pub fn menu_button<R>(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui) -> R) {
+    let id = egui::IdSalt::new("menu mark");
+    let button = egui::Button::new((title, egui::Atom::custom(id, egui::vec2(10., 6.5)))).atom_ui(ui);
+    if let Some((_, rect)) = button.custom_rects().find(|(i, _)| *i == id) {
+        // The same mark as on a combo box.
+        let color = ui.style().interact(&button.response).fg_stroke.color;
+        let corners = vec![rect.left_top(), rect.right_top(), rect.center_bottom()];
+        ui.painter().add(egui::Shape::convex_polygon(corners, color, egui::Stroke::NONE));
+    }
+    egui::Popup::menu(&button.response).show(contents);
+}
+
 pub struct Orbit {
     pub yaw: f32,
     pub pitch: f32,
@@ -562,7 +576,7 @@ impl App {
                     ui.label(RichText::new("FixtureCraft").size(18.).strong());
                     ui.separator();
                     if self.project.is_none() {
-                        ui.menu_button("New", |ui| {
+                        menu_button(ui, "New", |ui| {
                             for (title, template) in [
                                 ("Measured moving head", "measured_head"),
                                 ("Dimmer", "dimmer"),

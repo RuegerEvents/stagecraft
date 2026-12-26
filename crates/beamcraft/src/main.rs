@@ -12,6 +12,7 @@ mod rig;
 mod show;
 mod show_tools;
 mod stage;
+mod take;
 mod ui;
 mod video;
 use fixturecraft::ui::setup;

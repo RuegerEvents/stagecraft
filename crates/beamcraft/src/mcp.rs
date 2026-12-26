@@ -189,6 +189,9 @@ mod tests {
             "render_video",
             "render_status",
             "render_cancel",
+            "render_estimate",
+            "take_record",
+            "take_play",
         ] {
             assert!(output.contains(name), "missing {name}: {output}");
         }

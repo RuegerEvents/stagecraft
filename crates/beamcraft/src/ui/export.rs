@@ -85,7 +85,7 @@ impl Capture {
         }
         let scene = Scene::upload(device, s);
         let mut renderer = if quality == Quality::Preview {
-            Renderer::new(device, queue)
+            Renderer::rig(device, queue)
         } else {
             Renderer::offline(device, queue, quality == Quality::Maximum)
         };
@@ -116,7 +116,7 @@ impl Capture {
             }
             renderer.effects.counts[2] = if samples == 16 { 2. } else { 1. };
         }
-        let mut sum = vec![0u32; (w * h * 4) as usize];
+        let mut sum = vec![0u32; if samples > 1 { (w * h * 4) as usize } else { 0 }];
         for i in 0..samples {
             if cancelled() {
                 return Err("Cancelled".into());
@@ -143,6 +143,15 @@ impl Capture {
             device.poll(PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
             rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
             let data = slice.get_mapped_range().map_err(|e| e.to_string())?;
+            if samples == 1 {
+                let mut out = Vec::with_capacity((w * h * 4) as usize);
+                for line in data.chunks_exact(row as usize) {
+                    out.extend_from_slice(&line[..(w * 4) as usize]);
+                }
+                drop(data);
+                buf.unmap();
+                return Ok(out);
+            }
             for (src, dst) in data.chunks_exact(row as usize).zip(sum.chunks_exact_mut((w * 4) as usize)) {
                 for (&v, p) in src.iter().zip(dst) {
                     *p += u32::from(v) * u32::from(v);

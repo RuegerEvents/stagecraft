@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::take::Recorder;
+
 use super::{Config, Preview, Protocol, Route, Snapshot, Universe, wire};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,6 +160,7 @@ pub(super) struct Store {
     ignored: u64,
     unmapped: u64,
     error: Option<String>,
+    pub(super) recorder: Option<Recorder>,
 }
 
 impl Store {
@@ -173,7 +176,7 @@ impl Store {
                 reordered: 0,
             });
         }
-        Self { preview: config.preview, lines, ignored: 0, unmapped: 0, error: None }
+        Self { preview: config.preview, lines, ignored: 0, unmapped: 0, error: None, recorder: None }
     }
 
     pub(super) fn ingest(&mut self, protocol: Protocol, bytes: &[u8], ip: Ipv4Addr, now: Instant) {
@@ -187,7 +190,21 @@ impl Store {
         };
         for line in lines {
             line.ingest(&packet, ip, self.preview, now);
+            if let (Some(recorder), Some(source)) = (&mut self.recorder, &line.held) {
+                recorder.levels(line.route.rig, &source.levels, now);
+            }
         }
+    }
+
+    /// Start with the levels already on stage.
+    pub(super) fn record(&mut self, now: Instant) {
+        let mut recorder = Recorder::new(now);
+        for line in self.lines.values().flatten() {
+            if let Some(source) = &line.held {
+                recorder.levels(line.route.rig, &source.levels, now);
+            }
+        }
+        self.recorder = Some(recorder);
     }
 
     pub(super) fn snapshot(&mut self, now: Instant) -> Snapshot {
@@ -220,6 +237,14 @@ impl Drop for Receiver {
 impl Receiver {
     pub(super) fn snapshot(&self) -> Snapshot {
         self.store.lock().unwrap().snapshot(Instant::now())
+    }
+
+    pub(super) fn record(&self) {
+        self.store.lock().unwrap().record(Instant::now());
+    }
+
+    pub(super) fn with_recorder<T>(&self, f: impl FnOnce(&mut Option<Recorder>) -> T) -> T {
+        f(&mut self.store.lock().unwrap().recorder)
     }
 
     pub(super) fn start(config: &Config) -> Result<Self, String> {

@@ -1,8 +1,25 @@
 //! Rehearsal controls shared with the show command interface.
 use super::*;
 use crate::stage::Kind;
+use fixturecraft::ui::menu_button;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+#[path = "export_dialog.rs"]
+mod export_dialog;
+#[path = "takes.rs"]
+mod takes;
+pub use export_dialog::progress;
+
+/// Minutes and seconds.
+pub fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.) as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Request {
@@ -37,14 +54,9 @@ pub struct Panel {
     size: usize,
     pub(super) png_quality: usize,
     png_window: bool,
-    video_window: bool,
-    video_size: usize,
-    video_quality: usize,
-    video_duration: f64,
-    video_fps: u32,
-    video_loop: bool,
-    video_looks: Vec<String>,
-    video_cameras: Vec<String>,
+    video: export_dialog::Dialog,
+    take_editor: Option<LookEditor>,
+    pub input_requested: bool,
     selected: usize,
     thumbs: BTreeMap<String, egui::TextureHandle>,
     pub message: String,
@@ -60,14 +72,9 @@ impl Default for Panel {
             size: 1,
             png_quality: 1,
             png_window: false,
-            video_window: false,
-            video_size: 1,
-            video_quality: 2,
-            video_duration: 10.,
-            video_fps: 25,
-            video_loop: false,
-            video_looks: Vec::new(),
-            video_cameras: Vec::new(),
+            video: Default::default(),
+            take_editor: None,
+            input_requested: false,
             selected: 0,
             thumbs: BTreeMap::new(),
             message: String::new(),
@@ -101,7 +108,12 @@ fn vec_edit(ui: &mut Ui, name: &str, v: &mut [f32; 3], speed: f32, limit: f32) -
 }
 
 impl Panel {
-    pub fn file(&mut self, ui: &mut Ui, dialogs: &mut Dialogs<Request>, s: &Session) {
+    #[cfg(test)]
+    pub fn show_looks(&mut self) {
+        self.video.show_looks();
+    }
+
+    pub fn file(&mut self, ui: &mut Ui, dialogs: &mut Dialogs<Request>, s: &mut Session) {
         let save = |dialogs: &mut Dialogs<Request>| {
             dialogs
                 .ask(FileDialog::save().filter("BeamCraft", &["beamcraft"]).file_name("Show.beamcraft"), Request::Save)
@@ -109,7 +121,7 @@ impl Panel {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             save(dialogs);
         }
-        ui.menu_button("Project", |ui| {
+        menu_button(ui, "Project", |ui| {
             if ui.button("Save project…").clicked() {
                 save(dialogs);
                 ui.close();
@@ -120,7 +132,7 @@ impl Panel {
                 ui.close();
             }
             if ui.button("Export MP4…").clicked() {
-                self.video_window = true;
+                self.video.open(s);
                 ui.close();
             }
         });
@@ -142,7 +154,7 @@ impl Panel {
                             .response
                             .labelled_by(label.id);
                     });
-                    ui.horizontal(|ui| quality_picker(ui, "png_quality", &mut self.png_quality));
+                    ui.horizontal(|ui| export_dialog::quality_row(ui, "png_quality", &mut self.png_quality));
                     ui.separator();
                     export = ui.add_enabled(!s.video.running(), egui::Button::new("Export PNG…")).clicked();
                 },
@@ -152,79 +164,7 @@ impl Panel {
                 dialogs.ask(FileDialog::save().filter("PNG", &["png"]).file_name("Stage.png"), Request::Export);
             }
         }
-        if self.video_window {
-            self.video_export_window(ui.ctx(), dialogs, s);
-        }
-    }
-
-    fn video_export_window(&mut self, ctx: &egui::Context, dialogs: &mut Dialogs<Request>, s: &Session) {
-        egui::Window::new("Export MP4").open(&mut self.video_window).resizable(true).default_width(408.).show(
-            ctx,
-            |ui| {
-                egui::ScrollArea::vertical().max_height(500.).show(ui, |ui| {
-                    ui.label("H.264 · Silent video · Requires FFmpeg");
-                    ui.label("Keep BeamCraft open until rendering finishes.");
-                    ui.label(
-                        "Choose looks and views in playback order. Leave a track empty to keep its current state.",
-                    );
-                    ui.horizontal(|ui| {
-                        let size_label = ui.label("Size");
-                        egui::ComboBox::from_id_salt("video_size")
-                            .selected_text(format!("{} × {}", RES[self.video_size].0, RES[self.video_size].1))
-                            .show_ui(ui, |ui| {
-                                for (i, (w, h)) in RES.iter().enumerate() {
-                                    ui.selectable_value(&mut self.video_size, i, format!("{w} × {h}"));
-                                }
-                            })
-                            .response
-                            .labelled_by(size_label.id);
-                        quality_picker(ui, "video_quality", &mut self.video_quality);
-                    });
-                    ui.horizontal(|ui| {
-                        let duration = ui.label("Duration");
-                        ui.add(
-                            egui::DragValue::new(&mut self.video_duration).range(0.1..=600.).speed(0.1).suffix(" s"),
-                        )
-                        .labelled_by(duration.id);
-                        let fps = ui.label("FPS");
-                        ui.add(egui::DragValue::new(&mut self.video_fps).range(1..=60)).labelled_by(fps.id);
-                        ui.checkbox(&mut self.video_loop, "Loop tracks");
-                    });
-                    track_picker(ui, "Looks", &s.show.looks.names(), &mut self.video_looks);
-                    track_picker(
-                        ui,
-                        "Cameras",
-                        &s.show.cameras.keys().cloned().collect::<Vec<_>>(),
-                        &mut self.video_cameras,
-                    );
-                    let status = s.video.status();
-                    let state = status["state"].as_str().unwrap_or("idle");
-                    if state == "running" || state == "cancelling" {
-                        let done = status["frames"].as_u64().unwrap_or(0) as u32;
-                        let total = status["total"].as_u64().unwrap_or(0) as u32;
-                        ui.add(
-                            egui::ProgressBar::new(if total == 0 { 0. } else { done as f32 / total as f32 })
-                                .text(format!("Rendering {done}/{total} frames")),
-                        );
-                        if state == "running" && ui.button("Cancel export").clicked() {
-                            s.video.cancel();
-                        }
-                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
-                    } else if state != "idle" {
-                        ui.label(format!("{}: {}", state, status["path"].as_str().unwrap_or("")));
-                        if let Some(err) = status["error"].as_str() {
-                            ui.colored_label(egui::Color32::RED, err);
-                        }
-                    }
-                    if !s.video.running() && ui.button("Export MP4…").clicked() {
-                        dialogs.ask(
-                            FileDialog::save().filter("MP4 video", &["mp4"]).file_name("Stage.mp4"),
-                            Request::Video,
-                        );
-                    }
-                });
-            },
-        );
+        self.video.show(ui.ctx(), dialogs, s);
     }
 
     pub fn handle(&mut self, s: &mut Session, req: Request, path: &std::path::Path) -> Result<(), String> {
@@ -257,13 +197,9 @@ impl Panel {
                     });
                 }
                 if video {
-                    let (w, h) = RES[self.video_size];
-                    let args = json!({
-                        "path":file, "overwrite":typed, "width":w, "height":h,
-                        "fps":self.video_fps, "duration":self.video_duration,
-                        "quality":QUALITY[self.video_quality], "looks":self.video_looks,
-                        "cameras":self.video_cameras, "loop":self.video_loop
-                    });
+                    let mut args = self.video.args(s);
+                    args["path"] = json!(file);
+                    args["overwrite"] = json!(typed);
                     s.show_command("render_video", &args)?;
                 } else {
                     let (w, h) = RES[self.size];
@@ -282,12 +218,16 @@ impl Panel {
             self.thumbs.clear();
             self.version = s.show.camera_version;
         }
-        self.tab = super::desk::tabs(ui, self.tab, &["Rig", "Looks", "Views", "Stage"]);
+        self.tab = super::desk::tabs(ui, self.tab, &["Rig", "Looks", "Views", "Stage", "Takes"]);
         if self.tab == 1 {
             self.looks(ui, s, error);
             return;
         }
         if self.tab == 0 {
+            return;
+        }
+        if self.tab == 4 {
+            self.takes(ui, s, error);
             return;
         }
         egui::ScrollArea::vertical()
@@ -336,11 +276,7 @@ impl Panel {
                 let result = if let Some(old) = editor.original.as_ref() {
                     s.show.looks.rename(old, name).map(|()| {
                         s.show.dirty = true;
-                        for n in &mut self.video_looks {
-                            if n == old {
-                                *n = name.into();
-                            }
-                        }
+                        self.video.rename_look(old, name);
                     })
                 } else {
                     s.show_command("look_store", &json!({"name":name})).map(|_| ())
@@ -364,7 +300,7 @@ impl Panel {
         }
         let live = s.input.running();
         if live {
-            ui.colored_label(ACCENT, "Stop live input to recall looks.");
+            ui.colored_label(ACCENT, "Stop live input or playback to recall looks.");
         }
         let current = if live { None } else { s.show.looks.current(&s.units) };
         let query = self.look_filter.trim().to_lowercase();
@@ -548,7 +484,7 @@ impl Panel {
                             {
                                 field.clone_from(&name);
                             }
-                            ui.menu_button("Remove", |ui| {
+                            menu_button(ui, "Remove", |ui| {
                                 if ui.button("Confirm removal").clicked() {
                                     action = Some(("camera_delete", json!({"name":name})));
                                     self.thumbs.remove(&name);
@@ -719,66 +655,6 @@ impl Panel {
             *error = s.show_command(name, &args).err();
         }
     }
-}
-
-fn track_picker(ui: &mut Ui, title: &str, names: &[String], selected: &mut Vec<String>) {
-    selected.retain(|n| names.contains(n));
-    egui::CollapsingHeader::new(format!("{title} ({})", selected.len())).id_salt(title).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            if ui.small_button("Select all").clicked() {
-                *selected = names.to_vec();
-            }
-            if ui.small_button("Clear").clicked() {
-                selected.clear();
-            }
-            if ui.small_button("Sort").clicked() {
-                selected.sort();
-            }
-        });
-        egui::ScrollArea::vertical().id_salt(title).max_height(130.).show(ui, |ui| {
-            for name in names {
-                let mut on = selected.contains(name);
-                let label = selected
-                    .iter()
-                    .position(|v| v == name)
-                    .map_or_else(|| name.clone(), |i| format!("{}. {name}", i + 1));
-                if ui.checkbox(&mut on, label).changed() {
-                    if on {
-                        selected.push(name.clone());
-                    } else {
-                        selected.retain(|v| v != name);
-                    }
-                }
-            }
-        });
-    });
-}
-
-fn quality_picker(ui: &mut Ui, id: &str, quality: &mut usize) {
-    let label = ui.label("Quality");
-    let (rect, help) = ui.allocate_exact_size(egui::vec2(18., 22.), egui::Sense::click());
-    help.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "About export quality"));
-    let color = if help.hovered() { ACCENT } else { MUTED };
-    ui.painter().circle_stroke(rect.center(), 7.5, egui::Stroke::new(1.3, color));
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(12.), color);
-    let help = help.on_hover_cursor(egui::CursorIcon::PointingHand);
-    egui::Popup::from_toggle_button_response(&help).show(|ui| {
-        ui.set_max_width(262.);
-        ui.strong("Export quality");
-        ui.label("Preview uses one pass with the selected preview mode.");
-        ui.label("Offline combines four Studio samples for smoother edges.");
-        ui.label("Maximum uses 16 samples, individual LEDs and finer shadows. It takes the longest.");
-    });
-    let names = ["Preview", "Offline", "Maximum"];
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(names[*quality])
-        .show_ui(ui, |ui| {
-            for (i, q) in names.iter().enumerate() {
-                ui.selectable_value(quality, i, *q);
-            }
-        })
-        .response
-        .labelled_by(label.id);
 }
 
 #[cfg(test)]

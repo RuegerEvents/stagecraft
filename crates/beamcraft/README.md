@@ -79,6 +79,14 @@ setup stays local to the machine. Keep private show files out of source control.
   wind vector, expands, then dissipates. The effect estimates plumes and
   does not simulate collisions with scenery or a physical fluid. Focus
   skips volumetric effects.
+- **Takes** records the DMX input. Start the input, click **Record** in the
+  toolbar and stop at the end. A take keeps every changed slot with the time
+  its packet arrived, independent of the preview's frame rate, and the camera
+  moves you make meanwhile. **Play** shows it again in place of the network
+  until you stop it. Orbiting takes the camera over. **Export MP4…** renders
+  it with the recorded moves, the current view or stored views, in full or in
+  part. Takes are saved with the project. A recording ends by itself after an
+  hour, at 192 MB of changes or when the input stops.
 - **Project → Export PNG…** renders a still without UI or selection labels.
   **Project → Export MP4…** exports a silent H.264 movie using FFmpeg with
   libx264. Both offer HD through 3840 × 2160. Video needs even dimensions.
@@ -92,15 +100,20 @@ four full-resolution Studio passes with 36 samples along each haze ray.
 **Maximum** uses 16 passes, 64 haze samples per ray, individual LED projections
 and 1024 × 1024 shadow maps even when preview shadows are off. Both offline
 levels process extra shadow casters in batches. The scene clock stays fixed
-while rendering each frame. PNG defaults to Offline and MP4 to Maximum.
+while rendering each frame. PNG defaults to Offline and the MP4 window to Preview.
+`render_video` defaults to Maximum.
 
-For video, choose a duration (up to 600 seconds) and 1–60 fps. Select stored
-looks and views in playback order. Each track distributes its entries evenly
-across the clip. **Loop tracks** adds a transition back to the first entry
-without duplicating the first frame. Haze, rotating optics and media advance
-on the frame clock and may have different loop periods. Empty tracks keep
-the current levels or camera. Live DMX levels are captured at export start.
-Later console input and edits do not affect the movie.
+For video, choose what plays: **Looks and views** or a recorded take. Pick the
+size (HD to 4K), 24 to 60 fps and the quality. BeamCraft renders a few frames
+of the clip and shows the expected render time. During the export it shows the
+time left. Clips last up to an hour.
+
+Select stored looks and views in playback order. Each track distributes its
+entries evenly across the clip. **Loop tracks** adds a transition back to the
+first entry without duplicating the first frame. Haze, rotating optics and
+media advance on the frame clock and may have different loop periods. Empty
+tracks keep the current levels or camera. Live DMX levels are captured at
+export start. Later console input and edits do not affect the movie.
 
 One video job runs per session. The renderer reuses its GPU resources and
 streams frames to FFmpeg. Rendering can use substantial GPU time. For a live
@@ -378,6 +391,9 @@ Launch `beamcraft mcp` to run a headless session or `beamcraft --mcp-window`
 for a shared preview on stdio. Place an optional MVR or BeamCraft project path before the command.
 The window closes when the client closes stdin.
 
+`render_estimate` measures in the background. Read `estimate` from
+`render_status`. During an export the status has `remaining_s`.
+
 Keep the MCP connection open after `render_video`. Query `render_status`
 for `state`, `frames`, `total`, `path` and `error` until the job is
 `completed`, `failed` or `cancelled`. Closing the session cancels the job.
@@ -399,7 +415,13 @@ or `maximum`. This takes precedence over the legacy PNG flag `offline`.
 | `camera_recall` | `{"name":"Front","seconds":2}` |
 | `render_png` | `{"path":"/path/to/frame.png","width":3840,"height":2160,"quality":"maximum"}` |
 | `render_video` | `{"path":"/path/to/show.mp4","width":1920,"height":1080,"quality":"maximum","duration":20,"fps":25,"looks":["Opening","Finale"],"cameras":["Front","Side"],"loop":true}` |
+| `render_video` | `{"path":"/path/to/show.mp4","take":"Take 1","start":12,"duration":30,"fps":60,"quality":"preview"}` |
+| `render_estimate` | `{"take":"Take 1","width":2560,"height":1440,"fps":60,"quality":"preview"}` |
 | `render_status`, `render_cancel` | `{}` |
+| `take_record` | `{"name":"Dress rehearsal"}` or `{}` |
+| `take_play`, `take_delete` | `{"name":"Dress rehearsal"}` |
+| `take_rename` | `{"name":"Take 1","to":"Dress rehearsal"}` |
+| `take_stop` | `{}` |
 | `stage_add` | `{"kind":"person","position":[0,0,450],"height":1750}` |
 | `stage_add` | `{"kind":"wall","position":[0,2500,450],"path":"/path/to/clip.mp4"}` |
 | `stage_add` | `{"kind":"projector","position":[0,-3000,4200],"target":[0,0,450],"path":"/path/to/slide.png"}` |

@@ -519,6 +519,7 @@ fn rehearsal_panels() {
     }
     scene.execute("look_store", &json!({"name":"Opening"})).unwrap();
     scene.execute("camera_store", &json!({"name":"Centre"})).unwrap();
+    scene.show.takes.insert("Desk".into(), Arc::new(crate::take::tests::dimmer_ramp()));
     let rs = egui_kittest::wgpu::create_render_state(
         egui_kittest::wgpu::default_wgpu_setup(),
         egui_wgpu::RendererOptions::PREDICTABLE,
@@ -533,7 +534,7 @@ fn rehearsal_panels() {
         .renderer(renderer)
         .build_ui_state(|ui, a: &mut App| a.show(ui), app);
     h.run();
-    for (tab, name) in [("Looks", "Opening"), ("Views", "Centre"), ("Stage", "Person")] {
+    for (tab, name) in [("Looks", "Opening"), ("Views", "Centre"), ("Stage", "Person"), ("Takes", "Desk")] {
         h.get_by_label(tab).click();
         h.run();
         h.get_by_label(name);
@@ -547,20 +548,43 @@ fn rehearsal_panels() {
         }
     }
 
-    h.get_by_label("Project").click();
-    h.run();
+    let save = |h: &mut egui_kittest::Harness<'_, App>, name: &str| {
+        if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
+            h.render().unwrap().save(PathBuf::from(dir).join(name)).unwrap();
+        }
+    };
+    // From a take: its length and recorded camera are set, then the time is measured.
     h.get_by_label("Export MP4…").click();
-    h.run();
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::Role::ComboBox, "Camera");
+    for _ in 0..400 {
+        h.step();
+        if session.lock().unwrap().video.status()["estimate"]["state"] == "ready" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    h.run_steps(3);
+    h.get_by_label_contains("Render time: about");
+    save(&mut h, "ExportTake.png");
+    h.get_by_label("Views").click();
+    h.run_steps(4);
+    h.get_by_label("Project").click();
+    h.run_steps(4);
+    save(&mut h, "Menu.png");
+    h.get_by_label("Save project…");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    h.state_mut().rehearsal.show_looks();
+    h.run_steps(4);
     h.get_by_label("Loop tracks");
     h.get_by_label("Looks (0)").click();
-    h.run();
+    h.run_steps(20);
     h.get_by_label("Select all").click();
-    h.run();
+    h.run_steps(4);
     let count = session.lock().unwrap().show.looks.names().len();
     h.get_by_label(&format!("Looks ({count})"));
-    if let Some(dir) = std::env::var_os("BEAMCRAFT_SCREENS") {
-        h.render().unwrap().save(PathBuf::from(dir).join("Export.png")).unwrap();
-    }
+    save(&mut h, "Export.png");
 }
 
 #[test]

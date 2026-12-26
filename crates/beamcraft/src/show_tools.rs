@@ -30,6 +30,23 @@ pub fn tools() -> Vec<Value> {
     let brightness = json!({"type": "number", "minimum": 0, "maximum": 5});
     let quality = json!({"type": "string", "enum": ["preview", "offline", "maximum"]});
 
+    let video = json!({
+        "width": {"type":"integer","minimum":64,"maximum":4096,"multipleOf":2,"default":1920},
+        "height": {"type":"integer","minimum":64,"maximum":4096,"multipleOf":2,"default":1080},
+        "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 25},
+        "duration": {"type": "number", "exclusiveMinimum": 0, "maximum": 3600, "description": "Defaults to 10 seconds, or to the rest of the recording"},
+        "quality": quality,
+        "looks": {"type": "array", "items": {"type": "string"}, "description": "Ordered names of stored lighting looks"},
+        "cameras": {"type": "array", "items": {"type": "string"}, "description": "Ordered names of stored camera views"},
+        "loop": {"type": "boolean", "default": false},
+        "take": {"type": "string", "description": "Recorded DMX input to play instead of looks"},
+        "start": {"type": "number", "minimum": 0, "default": 0, "description": "Start within the recording in seconds"},
+        "recorded_camera": {"type": "boolean", "default": true, "description": "Follow the camera recorded with the take unless cameras are given"}
+    });
+    let mut video_file = video.clone();
+    video_file["path"] = json!({"type": "string"});
+    video_file["overwrite"] = json!({"type": "boolean"});
+
     vec![
         tool(
             "show_info",
@@ -68,7 +85,7 @@ pub fn tools() -> Vec<Value> {
             recall,
             Effect::Edits,
         ),
-        tool("camera_delete", "Delete camera", "Delete a stored camera view by name.", named, Effect::Edits),
+        tool("camera_delete", "Delete camera", "Delete a stored camera view by name.", named.clone(), Effect::Edits),
         tool(
             "camera_set",
             "Set camera",
@@ -106,23 +123,45 @@ pub fn tools() -> Vec<Value> {
             "render_video",
             "Render video",
             "Start an asynchronous silent H.264 MP4 export with FFmpeg. Keep this MCP session open. Default quality is maximum. Choose even dimensions (default 1920 × 1080). Use render_status to check progress and render_cancel to stop the current export. Track names are sampled evenly across the duration; absent or empty tracks use the current look or camera. Set loop to wrap tracks back to their first entry.",
-            schema(
-                json!({
-                    "path": {"type": "string"},
-                    "overwrite": {"type": "boolean"},
-                    "width": {"type":"integer","minimum":64,"maximum":4096,"multipleOf":2,"default":1920},
-                    "height": {"type":"integer","minimum":64,"maximum":4096,"multipleOf":2,"default":1080},
-                    "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 25},
-                    "duration": {"type": "number", "exclusiveMinimum": 0, "maximum": 600, "default": 10},
-                    "quality": quality,
-                    "looks": {"type": "array", "items": {"type": "string"}, "description": "Ordered names of stored lighting looks"},
-                    "cameras": {"type": "array", "items": {"type": "string"}, "description": "Ordered names of stored camera views"},
-                    "loop": {"type": "boolean", "default": false}
-                }),
-                &["path"],
-            ),
+            schema(video_file, &["path"]),
             Effect::Files,
         ),
+        tool(
+            "render_estimate",
+            "Estimate video export",
+            "Measure a few frames to estimate the duration of an export. Takes the options of render_video without path. Runs in the background; read estimate from render_status.",
+            schema(video, &[]),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "take_record",
+            "Record DMX input",
+            "Record the running DMX input and the camera into the show. Start input with dmx_start first. Omit name for the next free one.",
+            schema(json!({"name": name}), &[]),
+            Effect::Edits,
+        ),
+        tool(
+            "take_stop",
+            "Stop recording or playback",
+            "Store the running recording, or stop playback and restore the local levels.",
+            schema(json!({}), &[]),
+            Effect::Edits,
+        ),
+        tool(
+            "take_play",
+            "Play recording",
+            "Play a recording in the preview. DMX input must be stopped.",
+            named.clone(),
+            Effect::Edits,
+        ),
+        tool(
+            "take_rename",
+            "Rename recording",
+            "Rename a recording.",
+            schema(json!({"name": name, "to": name}), &["name", "to"]),
+            Effect::Edits,
+        ),
+        tool("take_delete", "Delete recording", "Delete a recording by name.", named, Effect::Edits),
         tool(
             "render_status",
             "Render status",

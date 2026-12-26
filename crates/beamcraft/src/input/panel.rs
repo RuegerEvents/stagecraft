@@ -39,7 +39,9 @@ impl Panel {
         let running = input.running();
         let healthy = snapshot.universes.values().filter(|l| !l.active.is_empty()).count();
         let text = if !running {
-            RichText::new("DMX input")
+            RichText::new("DMX input…")
+        } else if let Some((name, at, _)) = input.playing() {
+            RichText::new(format!("{name}  {}", crate::ui::rehearsal::clock(at))).color(ACCENT)
         } else {
             let total = snapshot.universes.len();
             let color = if snapshot.error.is_some() || snapshot.universes.values().any(|l| l.state() == "lost") {
@@ -52,11 +54,17 @@ impl Panel {
             RichText::new(format!("DMX  {healthy}/{total}")).color(color)
         };
         if ui.button(text).on_hover_text("Art-Net and sACN input, routing and signal monitor").clicked() {
-            self.open = !self.open;
             if self.open {
-                self.refresh();
+                self.open = false;
+            } else {
+                self.open();
             }
         }
+    }
+
+    pub fn open(&mut self) {
+        self.open = true;
+        self.refresh();
     }
 
     pub fn show(&mut self, ctx: &egui::Context, s: &mut Session) {
@@ -81,7 +89,8 @@ impl Panel {
                     });
                 ui.horizontal_wrapped(|ui| {
                     if running {
-                        if ui.button("Stop input").clicked() {
+                        let playing = s.input.playing().is_some();
+                        if ui.button(if playing { "Stop playback" } else { "Stop input" }).clicked() {
                             s.input.stop(&mut s.units);
                             self.notice = Some("Local controls restored".into());
                         }

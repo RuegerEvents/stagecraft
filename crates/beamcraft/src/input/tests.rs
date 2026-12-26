@@ -60,7 +60,7 @@ fn map_breaks_and_hold_loss_independently() {
     let snap = store.snapshot(later);
     assert_eq!(snap.universes[&1].state(), "receiving");
     assert_eq!(snap.universes[&2].state(), "lost");
-    apply(&snap, &mut session.units);
+    apply(|n| snap.levels(n), &mut session.units);
     let bar = &session.units[6];
     let b = &bar.live.as_ref().unwrap().state().beams;
     assert_eq!(b[0].color, glam::Vec3::X);
@@ -70,7 +70,7 @@ fn map_breaks_and_hold_loss_independently() {
     store.ingest(Protocol::Sacn, &sacn(301, 42, 0, 100, 0, &[0; 2]), LOCAL, later);
     let snap = store.snapshot(later);
     assert_eq!(snap.universes[&2].state(), "receiving");
-    apply(&snap, &mut session.units);
+    apply(|n| snap.levels(n), &mut session.units);
     assert_eq!(session.units[6].live.as_ref().unwrap().frame[1], [0; 24]);
     assert_eq!(store.snapshot(now + Duration::from_secs(6)).universes[&1].state(), "lost");
 }
@@ -202,7 +202,8 @@ fn patch_routes_and_sparse_breaks() {
     for a in &mut s.units[7].patch {
         a.dmx_break += 1;
     }
-    apply(&store.snapshot(now), &mut s.units);
+    let snap = store.snapshot(now);
+    apply(|n| snap.levels(n), &mut s.units);
     for bar in &s.units[6..8] {
         let live = bar.live.as_ref().unwrap();
         assert_eq!(live.frame[0], bar.device.as_ref().unwrap().frame[0]);
@@ -225,4 +226,26 @@ fn standby_takes_over_only_when_primary_expires() {
     let after = store.snapshot(t + Duration::from_millis(2500));
     assert_eq!(after.universes[&2].source.as_ref().unwrap().levels[0], 33);
     assert_eq!(after.universes[&2].active.len(), 1);
+}
+
+#[test]
+fn record_starts_with_held_levels_and_uses_rig_universes() {
+    let mut store = Store::new(&mixed());
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    store.ingest(Protocol::Sacn, &sacn(301, 42, 1, 100, 0, &[9; 24]), LOCAL, now);
+    store.record(at(100));
+    store.ingest(Protocol::ArtNet, &artnet(0, 1, &[5; 512]), LOCAL, at(200));
+    // A weaker second desk is not on stage and must not be recorded.
+    store.ingest(Protocol::Sacn, &sacn(301, 43, 1, 50, 0, &[200; 24]), OTHER, at(250));
+    store.ingest(Protocol::ArtNet, &artnet(0, 2, &[6; 512]), LOCAL, at(300));
+    let take = store.recorder.take().unwrap().finish(at(1100));
+    assert_eq!((take.seconds(), take.universes()), (1., 2));
+    let mut p = Player::new(Arc::new(take));
+    p.seek(0.);
+    assert!(p.universe(1).is_none() && p.universe(2).unwrap()[..25] == [[9; 24].as_slice(), &[0]].concat());
+    p.seek(0.15);
+    assert_eq!(p.universe(1).unwrap()[511], 5);
+    p.seek(0.9);
+    assert_eq!((p.universe(1).unwrap()[0], p.universe(2).unwrap()[0]), (6, 9));
 }

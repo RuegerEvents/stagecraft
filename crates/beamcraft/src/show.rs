@@ -4,6 +4,7 @@ use crate::{
     looks::Looks,
     media::Clip,
     stage::{self, Fog, Item},
+    take::Take,
 };
 use fixturecraft::ui::Orbit;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     io::{Cursor, Read, Write},
     path::Path,
+    sync::Arc,
     time::Instant,
 };
 
@@ -29,6 +31,12 @@ pub struct Show {
     pub current: Option<Camera>,
     pub fog: Fog,
     pub items: Vec<Item>,
+    /// Recorded DMX input by name.
+    #[serde(skip)]
+    pub takes: BTreeMap<String, Arc<Take>>,
+    /// Name chosen for the running recording.
+    #[serde(skip)]
+    pub take_name: Option<String>,
     #[serde(default)]
     pub fade: f32,
     #[serde(default = "default_travel")]
@@ -64,7 +72,7 @@ pub fn pose(o: &Orbit) -> Camera {
         fov: o.fov as f64,
     }
 }
-fn validate(c: Camera) -> Result<Camera, String> {
+pub(crate) fn validate(c: Camera) -> Result<Camera, String> {
     if c.target.iter().any(|x| x.abs() > 1e6 || !x.is_finite())
         || !(10. ..=500000.).contains(&c.distance)
         || !c.yaw.is_finite()
@@ -77,7 +85,10 @@ fn validate(c: Camera) -> Result<Camera, String> {
     Ok(c)
 }
 pub(crate) fn interpolate(a: Camera, b: Camera, t: f64) -> Camera {
-    let t = t * t * (3. - 2. * t);
+    mix(a, b, t * t * (3. - 2. * t))
+}
+/// Straight blend along the shorter yaw arc.
+pub(crate) fn mix(a: Camera, b: Camera, t: f64) -> Camera {
     let mix = |a: f64, b: f64| a + (b - a) * t;
     Camera {
         target: std::array::from_fn(|i| mix(a.target[i], b.target[i])),
@@ -108,9 +119,32 @@ impl Session {
             self.show.apply_camera = true;
             active = true;
         }
+        if let Some(pose) = self.input.playback_camera() {
+            self.show.current = Some(pose);
+            self.show.apply_camera = true;
+        } else if self.input.recording().is_some() {
+            self.input.record_camera(self.camera());
+        }
+        self.collect_take();
         active |= self.show.fog.advance(&self.units, dt);
         active
     }
+    /// Store a recording that ended, whether by command, limit or stopped input.
+    fn collect_take(&mut self) {
+        let Some(take) = self.input.finished.take() else { return };
+        let name = self.show.take_name.take().unwrap_or_else(|| self.next_take());
+        self.show.takes.insert(name, Arc::new(take));
+        self.show.dirty = true;
+    }
+
+    fn next_take(&self) -> String {
+        (1..).map(|n| format!("Take {n}")).find(|n| !self.show.takes.contains_key(n)).unwrap()
+    }
+
+    fn take(&self, name: &str) -> Result<Arc<Take>, String> {
+        self.show.takes.get(name).cloned().ok_or_else(|| format!("Unknown recording: {name}"))
+    }
+
     pub fn show_command(&mut self, cmd: &str, args: &Value) -> Result<Value, String> {
         let name = args["name"].as_str().unwrap_or("").trim();
         if (cmd.starts_with("look_") || matches!(cmd, "camera_store" | "camera_recall" | "camera_delete"))
@@ -159,10 +193,47 @@ impl Session {
                 self.show.current = Some(if seconds == 0. { to } else { from });
                 self.show.apply_camera = true;
             }
+            "take_record" => {
+                if self.show.takes.contains_key(name) {
+                    return Err("A recording with this name already exists".into());
+                }
+                if name.len() > 180 {
+                    return Err("Choose a shorter name".into());
+                }
+                self.input.record()?;
+                self.show.take_name = (!name.is_empty()).then(|| name.into());
+            }
+            "take_stop" => {
+                if self.input.playing().is_some() {
+                    self.input.stop(&mut self.units);
+                } else if self.input.finish_recording() {
+                    self.collect_take();
+                } else {
+                    return Err("Nothing is recording or playing".into());
+                }
+            }
+            "take_play" => {
+                let take = self.take(name)?;
+                self.show.looks.cancel();
+                self.input.play(name, take, &mut self.units)?;
+            }
+            "take_rename" => {
+                let to = args["to"].as_str().unwrap_or("").trim();
+                if to.is_empty() || to.len() > 180 || self.show.takes.contains_key(to) {
+                    return Err("Choose a short name that is not in use".into());
+                }
+                let take = self.take(name)?;
+                self.show.takes.remove(name);
+                self.show.takes.insert(to.into(), take);
+            }
+            "take_delete" => {
+                self.show.takes.remove(name).ok_or("Unknown recording")?;
+            }
             "camera_delete" => {
                 self.show.cameras.remove(name).ok_or("Unknown camera")?;
             }
             "render_video" => return crate::video::start(self, path()?, args, overwrite),
+            "render_estimate" => return crate::video::estimate(self, args),
             "render_status" => return Ok(self.video.status()),
             "render_cancel" => {
                 self.video.cancel();
@@ -205,11 +276,13 @@ impl Session {
                 | "camera_delete"
                 | "look_store"
                 | "look_delete"
+                | "take_rename"
+                | "take_delete"
         ) {
             self.show.dirty = true;
         }
         Ok(json!({"looks":self.show.looks.names(),"cameras":self.show.cameras.keys().collect::<Vec<_>>(),
-            "camera":self.camera(),"stage":stage::item_info(&self.show.items),"fog":self.show.fog,"preview":fixturecraft::preview_json(&self.preview)}))
+            "camera":self.camera(),"takes":self.show.takes.iter().map(|(name,t)|json!({"name":name,"seconds":t.seconds(),"universes":t.universes(),"camera_moves":t.has_moves()})).collect::<Vec<_>>(),"stage":stage::item_info(&self.show.items),"fog":self.show.fog,"preview":fixturecraft::preview_json(&self.preview)}))
     }
 }
 
@@ -223,6 +296,8 @@ struct Manifest {
     hidden: Vec<Uuid>,
     attached: Vec<Uuid>,
     media: Vec<(usize, f32)>,
+    #[serde(default)]
+    takes: Vec<String>,
 }
 pub fn write(path: &Path, bytes: &[u8], overwrite: bool) -> Result<(), String> {
     if overwrite { craft_atomic::atomic_write(path, bytes) } else { craft_atomic::write_new(path, bytes) }
@@ -263,7 +338,7 @@ impl Session {
         let media: Vec<_> =
             self.show.items.iter().map(|i| i.clip.as_ref().map_or((0, 0.), |c| (c.frames.len(), c.fps))).collect();
         let doc = json!({"version":1,"show":self.show,"preview":fixturecraft::preview_json(&self.preview),"units":levels,
-          "materials":materials,"hidden":self.hidden,"media":media,"attached":self.show.attachments.keys().collect::<Vec<_>>()});
+          "materials":materials,"hidden":self.hidden,"media":media,"takes":self.show.takes.keys().collect::<Vec<_>>(),"attached":self.show.attachments.keys().collect::<Vec<_>>()});
         let manifest = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
         if manifest.len() > 64 << 20 {
             return Err("Project metadata exceeds 64 MiB".into());
@@ -276,6 +351,9 @@ impl Session {
         add("scene.mvr", &mvr)?;
         for (index, shot) in self.show.cameras.values().enumerate() {
             add(&format!("views/{index}.rgba"), &shot.thumb)?;
+        }
+        for (index, take) in self.show.takes.values().enumerate() {
+            add(&format!("takes/{index}.bin"), &take.encode())?;
         }
         for (uuid, bytes) in &self.show.attachments {
             add(&format!("profiles/{uuid}.gdtf"), bytes)?;
@@ -379,6 +457,10 @@ impl Session {
             if shot.thumb.len() != 240 * 135 * 4 {
                 return Err("Invalid camera preview".into());
             }
+        }
+        for (index, name) in doc.takes.into_iter().enumerate() {
+            let take = Take::decode(&read(&format!("takes/{index}.bin"), 512 << 20)?)?;
+            doc.show.takes.insert(name, Arc::new(take));
         }
         doc.show.fog.set(&json!({}), &s.units)?;
         if let Some(cam) = doc.show.current {
