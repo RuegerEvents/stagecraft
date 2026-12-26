@@ -1,5 +1,5 @@
 //! Evaluate optical attributes per geometry instance, then inherit master controls.
-use super::{correction, dmx, strobe};
+use super::{correction, dmx, focus, strobe};
 use glam::{Vec2, Vec3, Vec4};
 use stagecraft_gdtf::{ChannelFunction, Gdtf};
 use std::{collections::HashMap, io::Cursor, sync::Arc};
@@ -197,6 +197,9 @@ pub(crate) struct Optics {
     pub iris: f32,
     pub zoom: Option<f32>,
     pub strobe: strobe::Settings,
+    /// Sharp distance in mm from the lens position, and from a preset that overrides it.
+    pub focus: Option<f32>,
+    pub preset: Option<f32>,
     pub mask: Option<Mask>,
     pub second: Option<Mask>,
     pub prism: Option<Arc<[Facet]>>,
@@ -221,6 +224,8 @@ impl Default for Optics {
             iris: 1.,
             zoom: None,
             strobe: strobe::Settings::default(),
+            focus: None,
+            preset: None,
             mask: None,
             second: None,
             prism: None,
@@ -294,6 +299,7 @@ pub(crate) fn supported(a: &str) -> bool {
         || wheel(a, "Color")
         || wheel(a, "Gobo")
         || strobe::part(a).is_some()
+        || focus::kind(a).is_some()
 }
 
 impl Optics {
@@ -370,7 +376,13 @@ impl Optics {
                 }
             }
             _ => {
-                if let Some(part) = strobe::part(attr) {
+                if let Some(kind) = focus::kind(attr) {
+                    let distance = (v > 0.).then_some(v);
+                    match kind {
+                        focus::Kind::Lens => self.focus = distance.or(self.focus),
+                        _ => self.preset = distance.or(self.preset),
+                    }
+                } else if let Some(part) = strobe::part(attr) {
                     self.strobe.apply(&part, v, slot.map(|s| s.name.as_str()), channel);
                 }
             }
@@ -441,6 +453,8 @@ impl Optics {
         self.iris *= parent.iris;
         self.zoom = self.zoom.or(parent.zoom);
         self.strobe.inherit(&parent.strobe);
+        self.focus = self.focus.or(parent.focus);
+        self.preset = self.preset.or(parent.preset);
         if self.mask.is_none() {
             self.mask = parent.mask.clone();
         }

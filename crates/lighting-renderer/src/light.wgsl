@@ -262,7 +262,7 @@ struct Ray {
     @location(8) @interpolate(flat) face:f32,
     @location(9) @interpolate(flat) aperture:vec4f, // half dimensions in mm, diffuse flag, reduced resolution
     @location(10) @interpolate(flat) rotations:vec4f,
-    @location(11) @interpolate(flat) diffusion:vec2f, // frost, second gobo layer
+    @location(11) @interpolate(flat) diffusion:vec3f, // frost, second gobo layer, reciprocal focus in mm
     @location(12) @interpolate(flat) wheel:vec4f, // two offsets and adjacent layers
     @location(7) @interpolate(flat) optics: vec4f, // flux, field/beam, shadow layer, profile exponent
 }
@@ -270,7 +270,7 @@ struct Ray {
 @vertex fn cone(@builtin(vertex_index) i:u32, @location(0) o: vec4f,
                 @location(1) a:vec4f, @location(2) power:f32, @location(3) face:f32,
                 @location(4) color_mask:vec4f, @location(5) right_iris:vec4f,@location(6) optics:vec4f, @location(7) aperture:vec4f,
-                @location(8) rotations:vec4f,@location(9) diffusion:vec2f,@location(10) wheel:vec4f) -> Ray {
+                @location(8) rotations:vec4f,@location(9) diffusion:vec3f,@location(10) wheel:vec4f) -> Ray {
     // The grid is offset below the imported scenery. Viewed from beneath,
     // a shell ending on that grid would draw in front of the deck bottom.
     // Terminate it on the deck itself, including its multisample boundary.
@@ -352,17 +352,16 @@ fn visibility(s:Ray,delta:vec3f,receiver:bool)->f32{
         +textureSampleCompareLevel(shadows,compare,uv-b,layer,depth_ref));
 }
 
-fn gobo(p:vec2f,rotation:vec2f,layer:f32,frost:f32)->f32{
+fn gobo(p:vec2f,rotation:vec2f,layer:f32,lod:f32)->f32{
     // Inverse turn in lens coordinates, then flip Y for image coordinates.
     let rotated=vec2f(dot(p,rotation),p.x*rotation.y-p.y*rotation.x);
     let uv=0.5+0.497*rotated;
-    let softness=select(0.65,0.,camera.forward_mode.w==0.);
-    return textureSampleLevel(masks,linear_filter,uv,i32(layer),mix(softness,6.5,frost)).r;
+    return textureSampleLevel(masks,linear_filter,uv,i32(layer),lod).r;
 }
 
 // Translate the two neighbouring slots across the aperture. The metal
 // between openings blocks light even when the incoming slot is open.
-fn wheel_mask(p:vec2f,rotation:vec2f,layer:f32,next:f32,offset:f32,frost:f32)->f32{
+fn wheel_mask(p:vec2f,rotation:vec2f,layer:f32,next:f32,offset:f32,lod:f32)->f32{
     var q=p;
     var index=layer;
     if offset>=0. {
@@ -371,21 +370,32 @@ fn wheel_mask(p:vec2f,rotation:vec2f,layer:f32,next:f32,offset:f32,frost:f32)->f
         if dot(q,q)>1. {return 0.;}
     }
     if index<0. {return 1.;}
-    return gobo(q,rotation,index,frost);
+    return gobo(q,rotation,index,lod);
 }
 fn masked(s:Ray)->bool{
     return s.color_mask.w>=0. || s.diffusion.y>=0. || any(s.wheel.xy>=vec2f(0.));
 }
+// Radius of the blur disc relative to the beam. Rays from the whole lens meet
+// at the sharp distance, so the disc has the size of the lens at the aperture.
+fn defocus(s:Ray,r:f32)->f32{
+    if s.diffusion.z<=0. {return 0.;}
+    let t=max(0.,r-s.origin.w)/s.axis.w;
+    return min(1.,s.origin.w*abs(t*s.diffusion.z-1.)/max(0.001,r));
+}
 fn transmission(s:Ray,radial:vec3f,r:f32)->f32{
     let d=length(radial)/max(0.001,r);
     let frost=s.diffusion.x;
-    var amount=1.-smoothstep(s.right_iris.w*(0.94-0.34*frost),s.right_iris.w,d);
+    let blur=defocus(s,r);
+    var amount=1.-smoothstep(s.right_iris.w*max(0.3,0.94-0.34*frost-blur),s.right_iris.w,d);
     if amount==0. || !masked(s) {return amount;}
     let u=s.right_iris.xyz;
     let v=cross(u,s.axis.xyz);
     let p=vec2f(dot(radial,u),dot(radial,v))/max(0.001,r);
-    amount*=wheel_mask(p,s.rotations.xy,s.color_mask.w,s.wheel.z,s.wheel.x,frost);
-    amount*=wheel_mask(p,s.rotations.zw,s.diffusion.y,s.wheel.w,s.wheel.y,frost);
+    // The mask spans two radii in 128 pixels, and each level halves them.
+    let softness=select(0.65,0.,camera.forward_mode.w==0.);
+    let lod=min(6.5,max(mix(softness,6.5,frost),log2(max(1.,128.*blur))));
+    amount*=wheel_mask(p,s.rotations.xy,s.color_mask.w,s.wheel.z,s.wheel.x,lod);
+    amount*=wheel_mask(p,s.rotations.zw,s.diffusion.y,s.wheel.w,s.wheel.y,lod);
     return amount;
 }
 

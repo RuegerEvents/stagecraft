@@ -95,7 +95,7 @@ def build():
             ET.SubElement(wheel, 'Slot', Name=name, **args)
             ET.SubElement(function, 'ChannelSet', Name=name, DMXFrom=f'{85*i}/1', WheelSlotIndex=str(i+1))
 
-    # Optics reuses the established Standard channels unchanged and adds a six-channel block.
+    # Optics reuses the established Standard channels unchanged and adds a seven-channel block.
     optics = ET.fromstring(ET.tostring(modes[0], encoding='unicode'))
     optics.set('Name', 'Optics')
     optics_channels = optics.find('DMXChannels')
@@ -159,6 +159,7 @@ def build():
                           f'{{{1.55*c},{1.55*s},1}}'))
     add_linear('Frost1', 23, 0, 1)
     add_linear('CTC', 24, 2500, 10500, 'ColorTemperature', 128)
+    add_linear('Focus1', 25, 0, 1, default=128)
     modes.append(optics)
     return ET.tostring(root, encoding='unicode')
 

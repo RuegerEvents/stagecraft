@@ -18,7 +18,8 @@ The demo look is set separately at startup.
 The **Optics** demo starts in Studio. Fixture 102 moves the wheel through
 adjacent slots. Fixtures 103 and 104 project rotating motifs through three
 and six facets. Fixture 105 rotates a single gobo. The outer washes show
-frost and warm or cool whites. The Optics mode uses 24 slots per head.
+frost and warm or cool whites. Focus1 sharpens the gobos at a chosen throw.
+The Optics mode uses 25 slots per head.
 On 103, try Gobo1 at 190 for the petals or 240–255 for wheel travel,
 Prism1 at 0, 64 or 128, and Frost1 from 0 to 255. Both rotation channels
 stop at 128. Haze speed only controls the air.
@@ -348,6 +349,13 @@ the preview estimates a spread of 1.55 radii along the facet orientations.
 A normalized rotation range ending at ±1 is treated as ±180°/s, with
 direction and stop sets interpreted where available. These are estimates.
 A wheel moves adjacent images across the aperture along a straight path.
+`Focus1` always follows its DMX value. GDTF states neither unit nor direction,
+so the channel is spread logarithmically from 2 m at its lower to 30 m at its
+upper end, with the middle near 8 m. Gobos and beam edges blur in front of and
+behind that distance, more for a large lens and a narrow beam. A
+`Focus1Distance` channel and `Focus1Adjust` presets named `5 m` give the
+distance directly. Fixtures without a focus channel stay sharp everywhere, and
+so does the Focus rendering mode, which is meant for aiming.
 Direct DMX channel mode masters can select between functions with overlapping
 offsets. Function-level masters, virtual channel relations and optical
 aberrations remain outside this preview.

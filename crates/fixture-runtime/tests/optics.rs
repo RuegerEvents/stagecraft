@@ -84,12 +84,12 @@ fn prism_rotation_frost_and_temperature_follow_dmx() {
     let rt = Runtime::new(&g, "Optics").unwrap();
     assert!(rt.warnings.is_empty(), "{:?}", rt.warnings);
     let mut frame = rt.defaults().remove(0);
-    assert_eq!(frame.len(), 24);
+    assert_eq!(frame.len(), 25);
     let beam = |raw: &[u8]| rt.evaluate(&[raw]).unwrap().beams.remove(0);
     let start = beam(&frame);
     assert!(!start.animated() && start.prism.is_none() && start.frost == 0.);
     frame[6..10].copy_from_slice(&[0, 0, 0, 255]);
-    frame[17..].copy_from_slice(&[200, 85, 255, 64, 0, 255, 0]);
+    frame[17..].copy_from_slice(&[200, 85, 255, 64, 0, 255, 0, 128]);
     let b = beam(&frame);
     assert!(b.animated() && b.gobo.is_some() && b.frost == 1.);
     assert_eq!(b.rotation[0].angle_deg, 120.);
@@ -113,6 +113,9 @@ fn prism_rotation_frost_and_temperature_follow_dmx() {
     assert!((facets[1].rotation.to_degrees() - 60.).abs() < 0.01);
     assert!(facets.iter().map(|f| f.offset).sum::<glam::Vec2>().length() < 0.001);
 }
+
+/// Index of the temperature channel in the Optics mode.
+const TEMPERATURE: usize = 21;
 
 /// Name, 8-bit start and physical range of a channel set.
 type Set<'a> = (&'a str, u8, Option<(f32, f32)>);
@@ -171,11 +174,11 @@ fn channel_sets_state_their_own_physical_range() {
     let k = |raw| {
         let mut frame = rt.defaults().remove(0);
         frame[23] = raw;
-        rt.evaluate(&[&frame]).unwrap().channels.last().unwrap().unwrap()
+        rt.evaluate(&[&frame]).unwrap().channels[TEMPERATURE].unwrap()
     };
     assert_eq!([k(0), k(63), k(128), k(255)], [6500., 6500., 4000., 4000.]);
     assert!((k(100) - (6500. - 3500. * 100. / 255.)).abs() < 0.1);
-    assert!(rt.channels.last().unwrap().physical_scale().is_none());
+    assert!(&rt.channels[TEMPERATURE].physical_scale().is_none());
     // A profile may name the temperatures without stating them.
     let named = corrected("CTO", 0., 1., &[("No Function", 0, None), ("2700K", 11, None), ("5600K", 200, None)]);
     assert_eq!(white(&named, 10), Vec3::ONE);
@@ -201,10 +204,30 @@ fn tint_follows_labels_or_the_default() {
 #[test]
 fn an_open_set_in_the_middle_of_the_shutter_passes_all_light() {
     let rt = corrected("Shutter1", 0., 1., &[("Closed", 0, Some((0., 0.))), ("Open", 32, Some((1., 1.)))]);
-    let ch = rt.channels.last().unwrap();
+    let ch = &rt.channels[TEMPERATURE];
     assert_eq!(ch.shutter_level(true), Some(255));
     assert_eq!(ch.shutter_level(false), Some(0));
     let mut frame = rt.defaults().remove(0);
     frame[23] = 40;
     assert_eq!(rt.evaluate(&[&frame]).unwrap().beams[0].intensity, 1.);
+}
+
+#[test]
+fn focus_sets_a_distance_and_presets_override_it() {
+    let g = Gdtf::from_bytes(include_bytes!("../../../testdata/gdtf/BeamCraft@Spectrum.gdtf")).unwrap();
+    assert_eq!(spectrum().evaluate(&[&spectrum().defaults()[0]]).unwrap().beams[0].focus_mm, None);
+    let rt = Runtime::new(&g, "Optics").unwrap();
+    let metres = |rt: &Runtime, temperature: u8, focus: u8| {
+        let mut frame = rt.defaults().remove(0);
+        frame[23] = temperature;
+        frame[24] = focus;
+        rt.evaluate(&[&frame]).unwrap().beams[0].focus_mm.unwrap() / 1000.
+    };
+    let [near, mid, far] = [0, 128, 255].map(|v| metres(&rt, 0, v));
+    assert!((near - 2.).abs() < 0.01 && mid > 7. && mid < 9. && (far - 30.).abs() < 0.01);
+    let preset = corrected("Focus1Adjust", 0., 1., &[("Manual", 0, None), ("5 m", 86, None), ("7.5 m", 171, None)]);
+    assert!((metres(&preset, 10, 0) - 2.).abs() < 0.01);
+    assert_eq!([metres(&preset, 90, 0), metres(&preset, 255, 0)], [5., 7.5]);
+    let distance = corrected("Focus1Distance", 1., 52., &[]);
+    assert_eq!(metres(&distance, 5, 0), 2.);
 }

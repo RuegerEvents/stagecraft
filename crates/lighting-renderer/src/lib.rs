@@ -132,7 +132,8 @@ struct Light {
     optics: [f32; 4],
     aperture: [f32; 4],
     rotations: [f32; 4],
-    diffusion: [f32; 2],
+    /// Frost, second gobo layer and the reciprocal of the sharp distance in mm.
+    diffusion: [f32; 3],
     wheel: [f32; 4],
 }
 
@@ -697,7 +698,7 @@ impl Renderer {
         let light_layout = [Some(VertexBufferLayout {
             array_stride: size_of::<Light>() as u64,
             step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32,3=>Float32,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x2,10=>Float32x4],
+            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32,3=>Float32,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x3,10=>Float32x4],
         })];
         let light = pipeline("cone", "haze", &light_layout, true, false);
         let mirror_light = pipeline("cone", "haze", &light_layout, true, true);
@@ -878,7 +879,12 @@ impl Renderer {
                         color_mask: b.color.extend(layer).to_array(),
                         right_iris: right.extend(b.iris).to_array(),
                         rotations: [angles[0].cos(), angles[0].sin(), angles[1].cos(), angles[1].sin()],
-                        diffusion: [b.frost, second],
+                        // Focus mode is for aiming and keeps its outlines crisp.
+                        diffusion: [
+                            b.frost,
+                            second,
+                            b.focus_mm.filter(|_| settings.mode != Mode::Focus).map_or(0., |d| 1. / d.max(100.)),
+                        ],
                         wheel,
                     };
                     if flux > 0. || lens.glow {

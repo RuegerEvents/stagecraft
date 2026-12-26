@@ -2,6 +2,7 @@
 //! Breaks and slots in the file are one-based. Angles are degrees and positions are mm.
 
 mod correction;
+mod focus;
 mod optics;
 mod strobe;
 use glam::{Mat4, Vec3};
@@ -247,6 +248,8 @@ pub struct Beam {
     pub color: Vec3,
     pub iris: f32,
     pub strobe: Strobe,
+    /// Throw in mm at which gobos and edges are sharp. None leaves them sharp everywhere.
+    pub focus_mm: Option<f32>,
     pub gobo: Option<Mask>,
     pub gobo2: Option<Mask>,
     pub prism: Option<std::sync::Arc<[Facet]>>,
@@ -485,6 +488,7 @@ impl Runtime {
                     let mut range =
                         Range { gate, first, last: max_value(width), from, to, attribute, slots, sets, reference: 0. };
                     correction::prepare(&mut range, f, width);
+                    focus::prepare(&mut range, f, width);
                     ranges.push(range);
                 }
             }
@@ -568,7 +572,7 @@ impl Runtime {
             let value = ch.physical_in(level, &raw);
             channels.push(value.as_ref().map(|a| a.value));
             if let Some(Active { range, value, slot }) = value {
-                let v = correction::filter(range, value);
+                let v = focus::distance(range, correction::filter(range, value));
                 for &i in &ch.parts {
                     match range.attribute.as_str() {
                         "Pan" => pose[i] *= Mat4::from_rotation_z(v.to_radians()),
@@ -602,6 +606,7 @@ impl Runtime {
                     iris: optics[i].iris,
                     gobo: optics[i].mask.clone(),
                     strobe: optics[i].strobe.strobe(),
+                    focus_mm: optics[i].preset.or(optics[i].focus),
                     radius_mm: data.beam_radius_m * 1000.,
                     intensity: if data.beam_type == "None" { 0. } else { optics[i].gain },
                 });

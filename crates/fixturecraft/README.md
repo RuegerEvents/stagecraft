@@ -233,7 +233,7 @@ controls gate the four components before mixing. Strobe channels can produce fla
 It needs explicit physical ranges for motion and shutter. Inspect warnings for
 incomplete profiles. Unmapped channels can still be inspected as raw values.
 The **Optics** mode exposes both rotation channels, three- and six-facet
-prisms, frost and CTC. See the [optical approximations](../beamcraft/README.md#rendering).
+prisms, frost, CTC and focus. See the [optical approximations](../beamcraft/README.md#rendering).
 **Room light** sets ambient illumination without changing the DMX levels.
 The preview supports direct channel mode masters with disjoint ranges.
 It omits virtual channels, function-level mode masters and photometric calibration. For live DMX, load the

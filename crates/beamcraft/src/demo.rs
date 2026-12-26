@@ -75,7 +75,7 @@ pub fn build(optics: bool) -> mvr::Import {
             if bar { 1480. } else { 1600. },
             5275.,
         );
-        o.addresses.push(DmxAddress::new(0, 1, 1 + (if optics { 24 } else { 20 }) * i as u32));
+        o.addresses.push(DmxAddress::new(0, 1, 1 + (if optics { 25 } else { 20 }) * i as u32));
         if bar {
             o.addresses.push(DmxAddress::new(1, 2, 1 + 24 * (i as u32 - 6)));
         }

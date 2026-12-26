@@ -289,7 +289,7 @@ fn projected_optics() {
             app,
         );
     h.step();
-    let mut shot = |label: &str, mode: Mode, index: u8, prism: u8, frost: u8| {
+    let mut shot = |label: &str, mode: Mode, index: u8, prism: u8, frost: u8, focus: u8| {
         {
             let mut s = session.lock().unwrap();
             s.preview.mode = mode;
@@ -302,6 +302,7 @@ fn projected_optics() {
                     if i == 2 {
                         d.frame[0][17] = if label.ends_with("-wheel") { 255 } else { 190 };
                         d.frame[0][18..23].copy_from_slice(&[index, 128, prism, 128, frost]);
+                        d.frame[0][24] = focus;
                     } else {
                         u.hidden = true;
                     }
@@ -323,13 +324,14 @@ fn projected_optics() {
         }
         image
     };
-    shot("Optics", Mode::Studio, 0, 0, 0);
+    // The deck is about 5 m from the lens, close to level 86.
+    shot("Optics", Mode::Studio, 0, 0, 0, 86);
     for mode in [Mode::Focus, Mode::Live, Mode::Studio] {
-        let indexed = shot(&format!("{mode:?}-indexed"), mode, 0, 0, 0);
-        let turned = shot(&format!("{mode:?}-turned"), mode, 32, 0, 0);
-        let split = shot(&format!("{mode:?}-split"), mode, 32, 180, 0);
-        let soft = shot(&format!("{mode:?}-soft"), mode, 32, 180, 255);
-        let wheel = shot(&format!("{mode:?}-wheel"), mode, 0, 0, 0);
+        let indexed = shot(&format!("{mode:?}-indexed"), mode, 0, 0, 0, 86);
+        let turned = shot(&format!("{mode:?}-turned"), mode, 32, 0, 0, 86);
+        let split = shot(&format!("{mode:?}-split"), mode, 32, 180, 0, 86);
+        let soft = shot(&format!("{mode:?}-soft"), mode, 32, 180, 255, 86);
+        let wheel = shot(&format!("{mode:?}-wheel"), mode, 0, 0, 0, 86);
         let delta = |a: &image::RgbaImage, b: &image::RgbaImage| {
             a.pixels().zip(b.pixels()).filter(|(x, y)| x[0].abs_diff(y[0]) > 25).count()
         };
@@ -337,6 +339,13 @@ fn projected_optics() {
         assert!(delta(&indexed, &turned) > 200, "{mode:?} gobo failed to turn");
         assert!(delta(&turned, &split) > 500, "{mode:?} prism did not split");
         assert!(delta(&split, &soft) > 500, "{mode:?} frost had no effect");
+        let near = shot(&format!("{mode:?}-near"), mode, 0, 0, 0, 0);
+        let far = shot(&format!("{mode:?}-far"), mode, 0, 0, 0, 255);
+        for (name, image) in [("near", near), ("far", far)] {
+            let changed = delta(&indexed, &image);
+            println!("{mode:?} {name} focus changes {changed} pixels");
+            assert!(if mode == Mode::Focus { changed == 0 } else { changed > 200 }, "{mode:?} {name} focus");
+        }
     }
 }
 

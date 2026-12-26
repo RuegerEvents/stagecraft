@@ -54,6 +54,7 @@ impl Light {
                 || cell.color_mask != light.color_mask
                 || cell.color_mask[3] >= 0.
                 || cell.diffusion[1] >= 0.
+                || cell.diffusion[2] != light.diffusion[2]
                 || cell.right_iris[3] != 1.
                 || cell.wheel[0] >= 0.
                 || cell.wheel[1] >= 0.
@@ -128,7 +129,7 @@ mod tests {
         let cell = Light {
             direction_slope: [0., 0., -1., 0.22],
             color_mask: [0.3, 0., 1., -1.],
-            diffusion: [0., -1.],
+            diffusion: [0., -1., 0.],
             wheel: [-1.; 4],
             right_iris: [1., 0., 0., 1.],
             optics: [0.125, 1.1, -1., 4.],

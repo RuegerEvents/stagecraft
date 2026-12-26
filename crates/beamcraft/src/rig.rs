@@ -165,6 +165,8 @@ impl Session {
             frame[21] = [128, 128, 140, 116, 128, 128][i];
             frame[22] = [185, 0, 0, 0, 0, 185][i];
             frame[23] = [8, 108, 128, 128, 146, 238][i];
+            // Sharp on the deck, about 5 m below.
+            frame[24] = 86;
             if i == 0 || i == 5 {
                 frame[6..10].copy_from_slice(&[0, 0, 0, 200]);
             }
