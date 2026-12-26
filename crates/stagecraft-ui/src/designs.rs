@@ -208,11 +208,11 @@ pub fn variants(ui: &mut Ui, s: &mut Studio) {
                 }
                 let r = widgets::combo_w(width, ("active", group)).selected_text(&g.active).show_ui(ui, |ui| {
                     for name in g.options.keys() {
-                        if ui.selectable_label(name == &g.active, name).clicked() {
-                            if name == &g.active || s.run("variant.switch", json!({"group":group,"name":name})).is_ok()
-                            {
-                                inspect(s, target.clone());
-                            }
+                        if ui.selectable_label(name == &g.active, name).clicked()
+                            && (name == &g.active
+                                || s.run("variant.switch", json!({"group":group,"name":name})).is_ok())
+                        {
+                            inspect(s, target.clone());
                         }
                     }
                     ui.separator();
@@ -245,10 +245,9 @@ pub fn variants(ui: &mut Ui, s: &mut Studio) {
             listview::cell(ui, cells[0], &format!("{}  {name}", if active { "✓" } else { "  " }), ink, false);
             if r.on_hover_text(choices.iter().map(|(g, n)| format!("{g} · {n}")).collect::<Vec<_>>().join("\n"))
                 .clicked()
+                && (active || s.run("variant.apply", json!({"name":name})).is_ok())
             {
-                if active || s.run("variant.apply", json!({"name":name})).is_ok() {
-                    inspect(s, target);
-                }
+                inspect(s, target);
             }
         }
     }
@@ -301,10 +300,10 @@ fn edit_dialog(ui: &mut Ui, s: &mut Studio) {
         Edit::Share(_) => (t("design.make_selection_shared"), t("design.share"), "variant.assign"),
     };
     let closed = dialog_ui::modal(ui.ctx(), "variant_edit", title, "list", |ui| {
-        if let Edit::Duplicate(group) = &edit {
-            if let Some(g) = s.engine.doc().variants.groups.get(group) {
-                ui.label(format!("{group} · {}", g.active));
-            }
+        if let Edit::Duplicate(group) = &edit
+            && let Some(g) = s.engine.doc().variants.groups.get(group)
+        {
+            ui.label(format!("{group} · {}", g.active));
         }
         let sharing = matches!(edit, Edit::Share(_) | Edit::Transfer(..));
         if let Edit::Transfer(_, group) = &edit {

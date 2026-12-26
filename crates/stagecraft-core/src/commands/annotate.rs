@@ -428,9 +428,10 @@ fn note_update(ctx: &mut Ctx, a: NoteUpdateArgs) -> CmdResult {
     }
     let moved = a.at.is_some() || a.rotation.is_some();
     let w = if moved { crate::geom::placement_to_affine(&placement) } else { w };
-    let local = a.leader.map(|l| to_local(&w, l)).or_else(|| {
-        if moved { old_end.map(|e| to_local(&w, [e.x, e.y])) } else { None }
-    });
+    let local = a
+        .leader
+        .map(|l| to_local(&w, l))
+        .or_else(|| if moved { old_end.map(|e| to_local(&w, [e.x, e.y])) } else { None });
     let o = ctx.doc_mut().objects.get_mut(&a.id).expect("checked");
     o.placement = placement;
     if let ObjectKind::Note { text, height, width, frame, leader } = &mut o.kind {

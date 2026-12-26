@@ -155,7 +155,7 @@ fn speaker_grilles_use_a_single_inset_face_instead_of_repeating_ribs() {
         };
         let m = mesh(e.doc(), &e.doc().objects[&id], Lod::Full);
         let mut area = 0.0;
-        for (i, face) in m.indices.chunks_exact(3).enumerate() {
+        for (i, face) in m.indices.as_chunks::<3>().0.iter().enumerate() {
             if m.material_of(i) != MaterialClass::Masking {
                 continue;
             }

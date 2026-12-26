@@ -688,7 +688,6 @@ fn fixture_table(doc: &Document, vp: &Viewport) -> (Vec<Prim>, [P2; 2]) {
     let rows: Vec<[String; 10]> = fixtures
         .iter()
         .copied()
-        .into_iter()
         .map(|o| {
             let ObjectKind::Fixture { fid, .. } = &o.kind else { unreachable!() };
             let a = |k: &str| o.attrs.get(k).cloned().unwrap_or_default();
@@ -981,7 +980,8 @@ fn title_block(doc: &Document, sheet: &Sheet, tb: &TitleBlock, origin: P2, out: 
 fn legend(doc: &Document, sheet: &Sheet, right: f64, bottom: f64, width: f64, out: &mut Vec<Prim>) {
     // Type name → (count, a fixture of that type for its symbol, footprint if all
     // agree, power if all agree, their power sum).
-    let mut counts: BTreeMap<String, (usize, Id, Option<String>, Option<Power>, power::Sum)> = BTreeMap::new();
+    type Count = (usize, Id, Option<String>, Option<Power>, power::Sum);
+    let mut counts: BTreeMap<String, Count> = BTreeMap::new();
     let mut total_power = power::Sum::default();
     let mut seen: Vec<Id> = Vec::new();
     for vp in sheet.viewports.iter().filter(|v| matches!(v.view, ViewKind::Plan | ViewKind::PlanFrom3d { .. })) {

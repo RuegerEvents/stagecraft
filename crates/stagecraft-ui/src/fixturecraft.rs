@@ -395,7 +395,7 @@ pub(crate) fn context(s: &mut Studio, resp: &egui::Response, hit: Option<Id>) {
     }
     if let Some(id) = resp.ctx.data(|d| d.get_temp::<Option<Id>>(key)).flatten() {
         resp.context_menu(|ui| {
-            if s.engine.doc().objects.get(&id).is_some_and(|o| crate::rigging::supported(o)) {
+            if s.engine.doc().objects.get(&id).is_some_and(crate::rigging::supported) {
                 if stagecraft_core::array::spec(&s.engine.doc().objects[&id]).is_some()
                     && ui.button(t("cmd.ui.array_editor")).clicked()
                 {

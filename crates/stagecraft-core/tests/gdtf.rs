@@ -397,7 +397,7 @@ mod share {
         let added = run(&mut e, "gdtf.share_add", json!({ "rid": 7, "key": "Spot" }));
         assert_eq!(added["rid"], 7);
         assert!(!e.doc().fixture_types["Spot"].placeholder);
-        assert_eq!(e.doc().assets.values().find(|a| a.file_name.contains("@v2")).is_some(), true);
+        assert!(e.doc().assets.values().any(|a| a.file_name.contains("@v2")));
         run(&mut e, "gdtf.share_add", json!({ "rid": 7 }));
         assert!(e.doc().fixture_types.contains_key(SPOT));
         assert_eq!(run(&mut e, "gdtf.share_search", json!({ "query": "spot 300" }))["hits"][0]["in_library"], true);

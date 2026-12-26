@@ -145,7 +145,7 @@ impl Offscreen {
 }
 
 /// Viewport id of the preview's 3D page, fixed so a save without changes reuses the image.
-const PREVIEW_3D: Id = uuid::Uuid::from_u128(0x5c_9e_2d_51_3d00_4f1e_9a0b_000000000003);
+const PREVIEW_3D: Id = uuid::Uuid::from_u128(0x5c9e_2d51_3d00_4f1e_9a0b_0000_0000_0003);
 
 /// The Quick Look preview maker with the 3D page rendered by `off`; replaces the plan-only
 /// one. Every save then writes plan, 3D and thumbnail into the file.

@@ -174,7 +174,8 @@ fn walk(defs: Option<&Value>, schema: &Value, v: &Value, path: &mut String) -> R
             let props: Vec<&serde_json::Map<String, Value>> =
                 all.iter().filter_map(|b| b.get("properties").and_then(Value::as_object)).collect();
             // A map (`additionalProperties` with a schema or true) takes any key.
-            let open = all.iter().any(|b| matches!(b.get("additionalProperties"), Some(Value::Object(_) | Value::Bool(true))));
+            let open =
+                all.iter().any(|b| matches!(b.get("additionalProperties"), Some(Value::Object(_) | Value::Bool(true))));
             if props.is_empty() || open {
                 return Ok(());
             }

@@ -105,8 +105,7 @@ pub fn place(path: &[P2], height: f64, thickness: f64, openings: &[Opening]) -> 
 
 fn fit(st: &[Stretch], height: f64, index: usize, o: &Opening, taken: &[Placed]) -> Result<Placed, String> {
     let ok = |v: f64| v.is_finite();
-    if !(ok(o.at) && ok(o.width) && ok(o.height) && ok(o.sill)) || o.width <= 0.0 || o.height <= 0.0 || o.sill < 0.0
-    {
+    if !(ok(o.at) && ok(o.width) && ok(o.height) && ok(o.sill)) || o.width <= 0.0 || o.height <= 0.0 || o.sill < 0.0 {
         return Err("width and height must be above 0, sill 0 or more".into());
     }
     if o.sill >= height {

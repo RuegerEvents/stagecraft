@@ -21,7 +21,8 @@ pub fn plan(w: &DAffine3, obj: &Object, style: &PlanStyle) -> Vec<PlanPrim> {
     let st = wall::stretches(&pts, closed, *thickness);
     let total: f64 = st.iter().map(|s| s.length).sum();
     // Solid pieces between the openings, by distance along the path.
-    let mut cuts: Vec<(f64, f64)> = placed.iter().map(|p| (st[p.stretch].start + p.a, st[p.stretch].start + p.b)).collect();
+    let mut cuts: Vec<(f64, f64)> =
+        placed.iter().map(|p| (st[p.stretch].start + p.a, st[p.stretch].start + p.b)).collect();
     cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
     let mut pieces: Vec<(f64, f64)> = Vec::new();
     if closed {
@@ -435,7 +436,7 @@ mod tests {
     fn openings_cut_through_and_the_wall_stays_watertight() {
         let open = vec![[0.0, 0.0], [5000.0, 0.0], [5000.0, 4000.0]];
         let cuts = vec![
-            hole(1000.0, 900.0, 2100.0, 0.0, true),     // door with a lintel
+            hole(1000.0, 900.0, 2100.0, 0.0, true),      // door with a lintel
             hole(3000.0, 1200.0, 1000.0, 1000.0, false), // window
             hole(7000.0, 1000.0, 3000.0, 0.0, false),    // passage, full height
         ];

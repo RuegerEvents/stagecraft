@@ -10,7 +10,7 @@ use super::object;
 use crate::command::{CmdError, CmdResult, Kind, Registry};
 use crate::engine::Ctx;
 use crate::geom::world;
-use crate::model::{Door, Document, Id, ObjectKind, Opening, P2};
+use crate::model::{Document, Door, Id, ObjectKind, Opening, P2};
 use crate::wall;
 
 pub(super) fn register(r: &mut Registry) {
@@ -26,7 +26,9 @@ pub(super) fn register(r: &mut Registry) {
 
 fn openings_of(doc: &Document, id: Id) -> Result<(Vec<P2>, f64, f64, Vec<Opening>), CmdError> {
     match &object(doc, id)?.kind {
-        ObjectKind::Wall { path, height, thickness, openings } => Ok((path.clone(), *height, *thickness, openings.clone())),
+        ObjectKind::Wall { path, height, thickness, openings } => {
+            Ok((path.clone(), *height, *thickness, openings.clone()))
+        }
         _ => Err(CmdError::invalid(format!("{id} is not a wall"))),
     }
 }
