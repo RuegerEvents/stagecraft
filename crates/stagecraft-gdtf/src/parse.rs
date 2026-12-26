@@ -460,6 +460,8 @@ impl Parser<'_> {
                             .map(|c| ChannelSet {
                                 name: attr(c, "Name"),
                                 dmx_from: attr(c, "DMXFrom"),
+                                physical_from: c.attr("PhysicalFrom").and_then(parse_float),
+                                physical_to: c.attr("PhysicalTo").and_then(parse_float),
                                 wheel_slot_index: c.attr("WheelSlotIndex").and_then(|v| v.trim().parse().ok()),
                             })
                             .collect(),

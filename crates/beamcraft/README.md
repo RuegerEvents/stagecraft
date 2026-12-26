@@ -318,8 +318,14 @@ and two independent PNG gobo wheels. The light passes through both masks.
 Indexed positions, signed rotation and whole-wheel travel are separate.
 Colour temperature uses interpolated linear RGB estimates. A CTC channel
 overrides the nominal lamp temperature. RGB fixtures retain their programmed
-colours in the absence of a temperature channel. UV is represented by violet. Strobe output can flash when a strobe channel is active.
-Wheel selection uses the channel sets and slot indices from the
+colours in the absence of a temperature channel. CTO and CTB shift the source
+in mired from the uncorrected end of their range. Profiles that state only a
+fraction get the shift of a full gel, unless a channel set names a temperature
+such as `3200K`. Tint moves the light between magenta and green. The ends come
+from the set names, otherwise the default level counts as uncorrected. Gel
+colours are display estimates. UV is represented by violet. Strobe output can flash when a strobe channel is active.
+A channel set with its own physical range takes precedence over the straight
+line of its function. Wheel selection uses the channel sets and slot indices from the
 [GDTF specification](https://github.com/mvrdevelopment/spec/blob/main/gdtf-spec.md).
 The renderer uses 128 px monochrome masks and up to 256 distinct active masks.
 Frost widens the projection and samples progressively blurred masks. Zoom

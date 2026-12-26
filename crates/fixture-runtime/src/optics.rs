@@ -1,5 +1,5 @@
 //! Evaluate optical attributes per geometry instance, then inherit master controls.
-use super::dmx;
+use super::{correction, dmx};
 use glam::{Vec2, Vec3, Vec4};
 use stagecraft_gdtf::{ChannelFunction, Gdtf};
 use std::{collections::HashMap, io::Cursor, sync::Arc};
@@ -190,6 +190,9 @@ pub(crate) struct Optics {
     pub wheels: [Option<WheelSpin>; 2],
     pub frost: f32,
     ctc: Option<f32>,
+    /// Sum of all CTO and CTB filters in the light path, in mired.
+    mired: f32,
+    tint: f32,
     rgb_mix: Option<f32>,
 }
 
@@ -211,6 +214,8 @@ impl Default for Optics {
             wheels: [None, None],
             frost: 0.,
             ctc: None,
+            mired: 0.,
+            tint: 0.,
             rgb_mix: None,
         }
     }
@@ -264,6 +269,9 @@ pub(crate) fn supported(a: &str) -> bool {
                 | "Prism1Pos"
                 | "Prism1PosRotate"
                 | "CTC"
+                | "CTO"
+                | "CTB"
+                | "Tint"
                 | "Pan"
                 | "Tilt"
                 | "Zoom"
@@ -308,6 +316,8 @@ impl Optics {
             "HSB_Brightness" => self.gain *= level,
             "CctRgbCrossfade" => self.rgb_mix = Some(level),
             "CTC" if v >= 1000. => self.ctc = Some(v),
+            "CTO" | "CTB" => self.mired += v,
+            "Tint" => self.tint += v,
             "Frost" | "Frost1" | "Frost2" => self.frost = self.frost.max(level),
             "Prism1" => self.prism = slot.and_then(|s| s.prism.clone()),
             "Gobo1WheelSpin" | "Gobo2WheelSpin" => {
@@ -364,8 +374,14 @@ impl Optics {
         let k = self
             .ctc
             .or_else(|| (self.additive.is_none() && self.hsb.is_none() && native_k >= 1000.).then_some(native_k));
-        let white = k.map_or(Vec3::ONE, temperature);
-        if let Some(mix) = self.rgb_mix { (white * self.filter).lerp(self.color(), mix) } else { self.color() * white }
+        let shift = |k| temperature(correction::shifted(k, self.mired));
+        let white = shift(k.unwrap_or(correction::DAYLIGHT));
+        let color = if let Some(mix) = self.rgb_mix {
+            (white * self.filter).lerp(self.color() * shift(correction::DAYLIGHT), mix)
+        } else {
+            self.color() * white
+        };
+        color * correction::tint(self.tint)
     }
 
     pub fn inherit(&mut self, parent: &Self) {
@@ -385,6 +401,8 @@ impl Optics {
             self.filter *= parent.color();
         }
         self.ctc = self.ctc.or(parent.ctc);
+        self.mired += parent.mired;
+        self.tint += parent.tint;
         self.rgb_mix = self.rgb_mix.or(parent.rgb_mix);
         self.frost = self.frost.max(parent.frost);
         if self.prism.is_none() {

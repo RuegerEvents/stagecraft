@@ -430,6 +430,9 @@ pub struct PrismFacet {
 pub struct ChannelSet {
     pub name: String,
     pub dmx_from: String,
+    /// Physical range of the set. An absent end takes the one of the function.
+    pub physical_from: Option<f32>,
+    pub physical_to: Option<f32>,
     pub wheel_slot_index: Option<u32>,
 }
 

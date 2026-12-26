@@ -351,7 +351,9 @@ fn controls(ui: &mut Ui, s: &mut Session, error: &mut Option<String>, selected: 
                     "Gobo1WheelSpin" | "Gobo2WheelSpin" | "Gobo1PosRotate" | "Gobo2PosRotate" | "Prism1PosRotate" => {
                         format!("{v:.1}°/s")
                     }
-                    "CTC" if v >= 1000. => format!("{v:.0} K"),
+                    "CTC" | "CTO" | "CTB" if v >= 1000. => format!("{v:.0} K"),
+                    "Tint" if v == 0. => "Neutral".into(),
+                    "Tint" => format!("{:.0}% {}", v.abs() * 100., if v > 0. { "green" } else { "magenta" }),
                     "Pan" | "Tilt" | "Zoom" | "Gobo1Pos" | "Gobo2Pos" | "Prism1Pos" => format!("{v:.1}°"),
                     "Shutter1Strobe" | "Strobe" => format!("{v:.1} Hz"),
                     "Dimmer" | "Iris" | "Frost" | "Frost1" | "Frost2" => format!("{:.1}%", v * 100.),

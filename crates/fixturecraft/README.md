@@ -226,7 +226,7 @@ flux is estimated per fixture and shared among its emitters. See the
 The preview simulates pan, tilt, dimmer, simple shutters, RGBW, HSB, CMY, zoom,
 iris, basic periodic strobe, colour wheels, indexed and rotating PNG gobos,
 wheel travel, prism facets, frost and multicell
-fixtures. Amber, warm and cool white and colour temperature use approximate
+fixtures. Amber, warm and cool white, colour temperature, CTO, CTB and tint use approximate
 display colours. UV appears violet to show which pixels are active. Nested RGBW
 controls gate the four components before mixing. Strobe channels can produce flashing output. Try the bundled
 [Spectrum profile](../../testdata/gdtf/BeamCraft@Spectrum.gdtf).

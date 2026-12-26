@@ -1,6 +1,7 @@
 //! Compile a GDTF mode once, then evaluate fixture-relative DMX without a window or sockets.
 //! Breaks and slots in the file are one-based. Angles are degrees and positions are mm.
 
+mod correction;
 mod optics;
 use glam::{Mat4, Vec3};
 pub use optics::{Facet, MASK_SIZE, Mask, Rotation, WheelSpin};
@@ -28,6 +29,50 @@ struct Range {
     to: f32,
     attribute: String,
     slots: Vec<optics::Slot>,
+    sets: Vec<Span>,
+    /// Uncorrected colour temperature of a CTO or CTB function, in kelvin.
+    reference: f32,
+}
+
+/// Start of a channel set, with its own physical range where it states one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Span {
+    start: u32,
+    physical: Option<(f32, f32)>,
+}
+
+impl Range {
+    fn value(&self, raw: u32) -> f32 {
+        let next = self.sets.partition_point(|s| s.start <= raw);
+        let own = next.checked_sub(1).and_then(|i| Some((self.sets[i].start.max(self.first), self.sets[i].physical?)));
+        let (first, last, (from, to)) = match own {
+            Some((start, physical)) => {
+                let end = self.sets.get(next).map_or(self.last, |s| (s.start - 1).min(self.last));
+                (start, end, physical)
+            }
+            None => (self.first, self.last, (self.from, self.to)),
+        };
+        from + (raw - first) as f32 / (last - first).max(1) as f32 * (to - from)
+    }
+
+    /// Whether every set continues the straight line of the function.
+    fn straight(&self) -> bool {
+        let line = |raw| {
+            self.from + (raw - self.first) as f32 / (self.last - self.first).max(1) as f32 * (self.to - self.from)
+        };
+        let tolerance = (self.to - self.from).abs() * 0.01;
+        self.sets.iter().enumerate().filter(|(_, s)| s.physical.is_some()).all(|(i, s)| {
+            let end = self.sets.get(i + 1).map_or(self.last, |n| (n.start - 1).min(self.last));
+            [s.start.max(self.first), end].into_iter().all(|raw| (self.value(raw) - line(raw)).abs() <= tolerance)
+        })
+    }
+}
+
+/// The function that a channel level selects.
+struct Active<'a> {
+    range: &'a Range,
+    value: f32,
+    slot: Option<&'a optics::Slot>,
 }
 
 #[derive(Debug)]
@@ -106,7 +151,7 @@ impl Channel {
     }
 
     pub fn active_attribute(&self, raw: u32) -> &str {
-        self.physical(raw).map_or(&self.patch.attribute, |p| p.0)
+        self.physical(raw).map_or(&self.patch.attribute, |p| &p.range.attribute)
     }
 
     /// Only expose one continuous, unambiguous physical scale.
@@ -117,8 +162,9 @@ impl Channel {
             && r.last == self.max
             && r.from.is_finite()
             && r.to.is_finite()
-            && r.from != r.to)
-            .then_some((r.from, r.to))
+            && r.from != r.to
+            && r.straight())
+        .then_some((r.from, r.to))
     }
 
     pub fn cct_rgb_mix(&self) -> bool {
@@ -137,7 +183,7 @@ impl Channel {
 
     /// The same transmission mask that is projected by the renderer.
     pub fn gobo_mask(&self, raw: u32) -> Option<&Mask> {
-        self.physical(raw)?.2?.mask.as_ref()
+        self.physical(raw)?.slot?.mask.as_ref()
     }
 
     /// Discrete colour-wheel positions, excluding wheel spin and indexing ranges.
@@ -153,35 +199,28 @@ impl Channel {
     pub fn shutter_level(&self, open: bool) -> Option<u32> {
         let target = if open { 1. } else { 0. };
         self.ranges.iter().filter(|r| r.attribute == "Shutter1").find_map(|r| {
-            if r.from == target {
-                Some(r.first)
-            } else if r.to == target {
-                Some(r.last)
-            } else {
-                None
-            }
+            let starts = r.sets.iter().map(|s| s.start.max(r.first));
+            [r.first, r.last].into_iter().chain(starts).find(|&raw| raw <= r.last && r.value(raw) == target)
         })
     }
 
     pub fn slot_name(&self, raw: u32) -> Option<&str> {
-        self.physical(raw)?.2.map(|s| s.name.as_str()).filter(|name| !name.trim().is_empty())
+        self.physical(raw)?.slot.map(|s| s.name.as_str()).filter(|name| !name.trim().is_empty())
     }
 
-    fn physical(&self, raw: u32) -> Option<(&str, f32, Option<&optics::Slot>)> {
+    fn physical(&self, raw: u32) -> Option<Active<'_>> {
         self.physical_in(raw, &[])
     }
 
-    fn physical_in(&self, raw: u32, values: &[u32]) -> Option<(&str, f32, Option<&optics::Slot>)> {
+    fn physical_in(&self, raw: u32, values: &[u32]) -> Option<Active<'_>> {
         let r = self.ranges.iter().find(|r| {
             (r.first..=r.last).contains(&raw)
                 && (values.is_empty() || r.gate.is_none_or(|g| (g.low..=g.high).contains(&values[g.channel])))
         })?;
-        let fraction = (raw - r.first) as f32 / (r.last - r.first).max(1) as f32;
         let slot = r.slots.iter().rev().find(|s| s.start <= raw);
         let stopped = (r.attribute.ends_with("PosRotate") || r.attribute.ends_with("WheelSpin"))
             && slot.is_some_and(|s| s.name.eq_ignore_ascii_case("Stop"));
-        let v = if stopped { 0. } else { r.from + fraction * (r.to - r.from) };
-        Some((&r.attribute, v, slot))
+        Some(Active { range: r, value: if stopped { 0. } else { r.value(raw) }, slot })
     }
 }
 
@@ -354,17 +393,17 @@ impl Runtime {
                     };
                     // Preserve direction for devices that describe aperture and
                     // intensity as percentages instead of fractions.
-                    let (from, to) = if matches!(attribute.as_str(), "Iris" | "Dimmer" | "Frost1" | "Frost2" | "Frost")
+                    let mut scale = if matches!(attribute.as_str(), "Iris" | "Dimmer" | "Frost1" | "Frost2" | "Frost")
                         && from.max(to) == 100.
                     {
-                        (from / 100., to / 100.)
+                        0.01
                     } else {
-                        (from, to)
+                        1.
                     };
                     // Some profiles encode motor speeds as signed fractions
                     // and give direction/stop only on the channel sets.
                     let motor = matches!(attribute.as_str(), "Gobo1PosRotate" | "Gobo2PosRotate" | "Prism1PosRotate");
-                    let (from, to) = if motor && from.abs().max(to.abs()) == 1. {
+                    if motor && from.abs().max(to.abs()) == 1. {
                         const ESTIMATE: f32 = 180.;
                         if f.sets.first().and_then(|set| dmx(&set.dmx_from, width)) == Some(first)
                             && f.sets.iter().any(|set| set.name.eq_ignore_ascii_case("Reverse"))
@@ -387,14 +426,28 @@ impl Runtime {
                                     to,
                                     attribute: attribute.clone(),
                                     slots: vec![],
+                                    sets: vec![],
+                                    reference: 0.,
                                 });
                             }
                             continue;
                         }
-                        (from * ESTIMATE, to * ESTIMATE)
-                    } else {
-                        (from, to)
-                    };
+                        scale = ESTIMATE;
+                    }
+                    let mut sets: Vec<_> = f
+                        .sets
+                        .iter()
+                        .filter_map(|set| {
+                            let start = dmx(&set.dmx_from, width)?;
+                            let stated = set.physical_from.is_some() || set.physical_to.is_some();
+                            let a = set.physical_from.unwrap_or(from) * scale;
+                            let b = set.physical_to.unwrap_or(to) * scale;
+                            let physical = (stated && a.is_finite() && b.is_finite()).then_some((a, b));
+                            Some(Span { start, physical })
+                        })
+                        .collect();
+                    sets.sort_by_key(|s| s.start);
+                    let (from, to) = (from * scale, to * scale);
                     let slots = optics::slots(gdtf, f, width, &mut masks, &mut warnings);
                     // Some fixtures declare a zero physical range but label both endpoints.
                     // Only treat a mixer as continuous if its channel sets identify them.
@@ -411,15 +464,10 @@ impl Runtime {
                     } else {
                         (attribute.clone(), from, to)
                     };
-                    ranges.push(Range {
-                        gate,
-                        first,
-                        last: max_value(width),
-                        from,
-                        to,
-                        attribute: attribute.clone(),
-                        slots,
-                    });
+                    let mut range =
+                        Range { gate, first, last: max_value(width), from, to, attribute, slots, sets, reference: 0. };
+                    correction::prepare(&mut range, f, width);
+                    ranges.push(range);
                 }
             }
             if ranges.is_empty() && optics::linear(&patch.attribute) {
@@ -431,6 +479,8 @@ impl Runtime {
                     to: 1.,
                     attribute: patch.attribute.clone(),
                     slots: vec![],
+                    sets: vec![],
+                    reference: 0.,
                 });
                 warnings.push(format!("{}: assuming a linear range", patch.name()));
             }
@@ -498,13 +548,14 @@ impl Runtime {
         let raw = self.channels.iter().map(|ch| ch.read(breaks)).collect::<Result<Vec<_>, _>>()?;
         for (ch, &level) in self.channels.iter().zip(&raw) {
             let value = ch.physical_in(level, &raw);
-            channels.push(value.map(|(_, v, _)| v));
-            if let Some((attribute, v, slot)) = value {
+            channels.push(value.as_ref().map(|a| a.value));
+            if let Some(Active { range, value, slot }) = value {
+                let v = correction::filter(range, value);
                 for &i in &ch.parts {
-                    match attribute {
+                    match range.attribute.as_str() {
                         "Pan" => pose[i] *= Mat4::from_rotation_z(v.to_radians()),
                         "Tilt" => pose[i] *= Mat4::from_rotation_x(v.to_radians()),
-                        _ => optics[i].apply(attribute, v, slot),
+                        attribute => optics[i].apply(attribute, v, slot),
                     }
                 }
             }

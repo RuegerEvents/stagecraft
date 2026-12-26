@@ -533,6 +533,9 @@ pub(super) fn controls(ui: &mut Ui, group: &mut [(stagecraft_mvr::Uuid, &mut Dev
             "Color channels",
             &[
                 "CTC",
+                "CTO",
+                "CTB",
+                "Tint",
                 "ColorAdd_W",
                 "ColorRGB_White",
                 "ColorAdd_WW",
@@ -555,7 +558,7 @@ pub(super) fn controls(ui: &mut Ui, group: &mut [(stagecraft_mvr::Uuid, &mut Dev
             }
             let (lo, hi, unit) = match (attr(i), channels[i].physical_scale()) {
                 ("Pan" | "Tilt" | "Zoom", Some((lo, hi))) if hi > lo && (hi - lo) > 1. => (lo, hi, "°"),
-                ("CTC", Some((lo, hi))) if hi > lo && lo >= 1000. => (lo, hi, " K"),
+                ("CTC" | "CTO" | "CTB", Some((lo, hi))) if lo.min(hi) >= 1000. => (lo, hi, " K"),
                 _ => (0., 100., "%"),
             };
             let mut value = lo + level(i) * (hi - lo);
