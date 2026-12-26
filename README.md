@@ -15,14 +15,27 @@
   <a href="docs/roadmap.md">Roadmap</a>
 </p>
 
+<table align="center">
+  <tr>
+    <td align="center" width="33%"><img src="assets/app-icon/stagecraft-256.png" width="72" alt=""><br><b>StageCraft</b><br>Plan the stage and the rig,<br>patch it, print the plots</td>
+    <td align="center" width="33%"><a href="#beamcraft"><img src="assets/app-icon/beamcraft-256.png" width="72" alt=""><br><b>BeamCraft</b></a><br>See the show: a live<br>visualizer for MVR rigs</td>
+    <td align="center" width="33%"><a href="#fixturecraft"><img src="assets/app-icon/fixturecraft-256.png" width="72" alt=""><br><b>FixtureCraft</b></a><br>View, fix and build<br>GDTF fixture profiles</td>
+  </tr>
+</table>
+
+Three native apps in one repository. Each runs on its own, and StageCraft hands its plan
+to the other two [while you work](#working-together).
+
 ![The plan of a small proscenium theatre with battens, curtains, wings and a front-of-house truss](docs/screenshots/plan.png)
+
+## StageCraft
 
 StageCraft is a planning tool for theatre, events and touring in the spirit of
 Vectorworks Spotlight, built in Rust. Draw the room, set the stage, hang the rig, patch
 it and print the plots. Every action is a command, so the same things you do with the
 mouse can be done from the command palette, the CLI, a script, or an AI over MCP.
 
-## What it does
+### What it does
 
 - **Rooms as a parametric sketch.** Walls and floors follow a constraint sketch with
   driving dimensions: change the portal width and the stage, the portal and everything on
@@ -57,6 +70,53 @@ mouse can be done from the command palette, the CLI, a script, or an AI over MCP
 
 ![A room drawn as a constraint sketch with dimensions](docs/screenshots/sketch.png)
 
+## BeamCraft
+
+![A show with 30 moving heads and pixel bars, rendered in BeamCraft](docs/screenshots/beamcraft-show.png)
+
+BeamCraft opens a whole MVR rig and shows it lit. Use local faders or connect a console.
+
+- **Real optics from GDTF.** Pan, tilt, zoom, iris, focus, frost, two gobo wheels, prisms,
+  colour mixing, CTO, CTB and tint, strobes with pulses and random patterns, and every
+  pixel on its own address.
+- **Light in the air.** Haze that drifts, beams with gobos inside them, shadows,
+  reflections, fog plumes and wind. **Live** and **Studio** trade speed for detail, and
+  **Focus** shows clean beam edges for aiming.
+- **Live input.** Art-Net and sACN with routing per universe, source priorities and a
+  signal monitor.
+- **Record and export.** Record the DMX input with your camera moves, play it back, and
+  render it as PNG or MP4 up to 4K. The export measures how long it will take.
+- **Rehearse without a desk.** Looks with fades, stored camera views, LED walls,
+  projectors and standing figures, all saved in one project file.
+
+![The BeamCraft window with a rig, fixture controls and the video export](docs/screenshots/beamcraft.png)
+
+[BeamCraft manual](crates/beamcraft/README.md)
+
+## FixtureCraft
+
+![Moving the pivot of a moving head in FixtureCraft](docs/screenshots/fixturecraft.png)
+
+FixtureCraft opens GDTF profiles, shows how they react to DMX and repairs them.
+
+- **Try every channel** with the same optics and rendering as BeamCraft.
+- **Edit in place.** Change DMX ranges and attributes, or move and rotate parts and pivots
+  with handles in 3D. Undo, compare with the original at the same DMX values, and export
+  a checked copy. Parts of the file it does not know stay untouched.
+- **Build from measurements.** Create a moving head from photos and drawings with an AI in
+  chat and review every dimension before it is applied.
+
+[FixtureCraft manual](crates/fixturecraft/README.md)
+
+## Working together
+
+- **File → Open in BeamCraft…** in StageCraft shows the current plan as a lit rig. It
+  follows your edits, unsaved changes and undo included.
+  [Details](crates/beamcraft/README.md#stagecraft-link)
+- **Edit in FixtureCraft…** on a fixture in plan or 3D opens its embedded profile.
+  BeamCraft shows the draft on every fixture of that type. **Apply to project** updates
+  the plan in one undo step. [Details](crates/fixturecraft/README.md#stagecraft-link)
+
 ## Install
 
 Download the latest build from
@@ -68,52 +128,29 @@ Download the latest build from
 - **Windows and Linux:** unpack the archive and run `stagecraft`. These builds are new
   and less tested than macOS.
 
+Release 0.2.0 contains StageCraft only. BeamCraft and FixtureCraft come with the next
+release, until then build them from source. BeamCraft needs
+[FFmpeg](https://ffmpeg.org) to export MP4 and import video.
+
 ## Build from source
 
 You need a recent stable Rust toolchain (edition 2024).
 
 ```sh
-cargo run -p stagecraft-app --release      # the app
+cargo run -p stagecraft-app --release      # StageCraft
+cargo run -p beamcraft --release           # BeamCraft with a demo rig, or pass an .mvr
+cargo run -p fixturecraft --release        # FixtureCraft with a demo head, or pass a .gdtf
 cargo test                                 # the test suite
 scripts/macos-dmg.sh                       # dist/StageCraft-<version>-macos-arm64.dmg
 scripts/macos-beamcraft.sh                 # dist/editor/BeamCraft.app (.beamcraft and .mvr)
 scripts/macos-fixturecraft.sh              # dist/editor/FixtureCraft.app (.gdtf)
 ```
 
+The links between the apps need all three binaries in one folder:
+`cargo build --release -p stagecraft-app -p beamcraft -p fixturecraft`.
+
 On Linux, install the windowing and GTK headers first (see
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) for the list).
-
-## FixtureCraft and BeamCraft
-
-[FixtureCraft](crates/fixturecraft/README.md) is a native GDTF viewer and editor.
-Run `cargo run -p fixturecraft -- --edit` to try the moving head. Edit channel
-ranges or geometry, compare the light with the original at the same DMX values
-and export a verified copy. [Review measurements from chat](crates/fixturecraft/README.md#model-a-fixture-from-measurements)
-to build a moving head or correct an existing profile through MCP.
-
-[BeamCraft](crates/beamcraft/README.md) opens a whole MVR rig in a native
-visualizer. Run `cargo run -p beamcraft` to try the demo stage with RGBW spots,
-gobos and multicell bars. Open **DMX input** to receive Art-Net or sACN from
-a console. Both apps share fixture evaluation and GPU rendering.
-
-### Edit an embedded fixture
-
-Build all three apps with `cargo build -p stagecraft-app -p fixturecraft -p beamcraft`.
-Right-click a fixture in plan or 3D and choose **Edit in FixtureCraft…**.
-The editor opens its embedded profile in the patched mode. BeamCraft follows
-the draft across every fixture using that library entry. Use **Show original**
-and **Show draft** for comparison. **Apply to project** updates the open plan
-in one undo step. Save the project in StageCraft when ready.
-[Workflow, patch checks and automation](crates/fixturecraft/README.md#stagecraft-link).
-
-### Open the current plan in BeamCraft
-
-Build both binaries together with `cargo build -p stagecraft-app -p beamcraft`.
-In the StageCraft window, choose **File → Open in BeamCraft…** or click the
-cube beside the view selector. The linked window follows the current plan,
-including unsaved edits and undo. Click the cube again to bring that window
-forward. **File → Stop BeamCraft link** leaves the last rig open.
-[Link behaviour and limitations](crates/beamcraft/README.md#stagecraft-link).
 
 ## Drive it from the outside
 
@@ -133,6 +170,9 @@ To let an AI assistant work in StageCraft, add it as an MCP server:
 { "mcpServers": { "stagecraft": { "command": "/Applications/StageCraft.app/Contents/MacOS/stagecraft", "args": ["mcp"] } } }
 ```
 
+BeamCraft and FixtureCraft are MCP servers too: `beamcraft mcp` and `fixturecraft mcp` run
+without a window, `--mcp-window` shares the visible session.
+
 ## How it is built
 
 | Crate | What |
@@ -148,6 +188,11 @@ To let an AI assistant work in StageCraft, add it as an MCP server:
 | `stagecraft-control` | JSON-RPC control channel, discovery, MCP server |
 | `stagecraft-ui` | the egui interface on the [Craft](https://github.com/storytold/craft-libs) framework |
 | `stagecraft-app` | the `stagecraft` binary: app, server, CLI, MCP |
+| `fixture-runtime` | evaluates a GDTF mode at given DMX levels: pose, beams, optics |
+| `lighting-renderer` | GPU rendering of beams, haze and shadows, shared by the two apps below |
+| `beamcraft` | the visualizer: MVR rigs, DMX input, looks, takes, PNG and MP4 export |
+| `fixturecraft` | the GDTF viewer and editor |
+| `craft-desktop` | macOS integration: opening files from Finder, recent documents |
 
 The interface is part of the Craft family of apps and uses
 [craft-libs](https://github.com/storytold/craft-libs) for docking, menus, theming and
