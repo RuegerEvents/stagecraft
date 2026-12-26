@@ -816,6 +816,9 @@ impl Renderer {
                 poses.extend(instances.iter().map(|i| (i.placement * i.state.transforms[p.index]).to_cols_array()));
             }
             for (j, i) in instances.iter().enumerate() {
+                // Random strobes differ per fixture and repeat in every render.
+                let seed =
+                    i.placement.w_axis.to_array().iter().fold(0u64, |h, v| h.rotate_left(17) ^ u64::from(v.to_bits()));
                 let start = lights.len();
                 for b in &i.state.beams {
                     if beam_index == self.motion.len() {
@@ -823,8 +826,9 @@ impl Renderer {
                     }
                     let angles = self.motion[beam_index].angles(b.rotation, self.seconds);
                     let travel = self.motion[beam_index].travel(&b.wheels, self.seconds);
+                    let flash = self.motion[beam_index].strobe(b.strobe, self.seconds, seed);
                     beam_index += 1;
-                    let intensity = b.level_at(self.seconds) * exposure;
+                    let intensity = b.steady_level() * flash * exposure;
                     if intensity <= 0. || b.color.max_element() <= 0. {
                         continue;
                     }

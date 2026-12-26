@@ -128,7 +128,7 @@ impl Session {
                 json!({
                     "origin_mm":b.origin.to_array(),"direction":b.direction.to_array(),
                     "intensity":b.intensity,"angle_deg":b.angle_deg,"color_rgb":b.color.to_array(),
-                    "iris":b.iris,"strobe_hz":b.strobe_hz,"gobo":b.gobo.is_some() || b.gobo2.is_some() || b.wheels.iter().any(Option::is_some),
+                    "iris":b.iris,"strobe_hz":b.strobe.hz,"strobe":(b.strobe.hz > 0.).then(|| b.strobe.pattern.label()),"gobo":b.gobo.is_some() || b.gobo2.is_some() || b.wheels.iter().any(Option::is_some),
                     "wheel_speed_deg_s":b.wheels.each_ref().map(|w|w.as_ref().map(|v|v.speed_dps)),
                     "frost":b.frost,"prism_facets":b.prism.as_ref().map_or(0,|p|p.len()),
                     "optics": (["gobo1","gobo2","prism"]).into_iter().zip(b.rotation).map(|(name,r)|json!({

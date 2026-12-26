@@ -312,8 +312,8 @@ calibrated lux measurements. The reflection pass has no wall mirrors or
 recursive reflections. Fixture-level shadow flags and transparent materials
 are not interpreted.
 
-The runtime covers pan, tilt, dimmer, simple shutters, RGB/RGBW, HSB, CMY,
-zoom, iris, basic periodic strobe, independent cells, colour wheel slots
+The runtime covers pan, tilt, dimmer, shutters, RGB/RGBW, HSB, CMY,
+zoom, iris, strobe, independent cells, colour wheel slots
 and two independent PNG gobo wheels. The light passes through both masks.
 Indexed positions, signed rotation and whole-wheel travel are separate.
 Colour temperature uses interpolated linear RGB estimates. A CTC channel
@@ -325,7 +325,18 @@ such as `3200K`. Tint moves the light between magenta and green. The ends come
 from the set names, otherwise the default level counts as uncorrected. Gel
 colours are display estimates. UV is represented by violet. Strobe output can flash when a strobe channel is active.
 A channel set with its own physical range takes precedence over the straight
-line of its function. Wheel selection uses the channel sets and slot indices from the
+line of its function.
+
+Strobe functions show plain flashes, triangular pulses, opening and closing
+ramps, sine and their random variants, for `Shutter1Strobe…` as well as
+separate frequency, mode and duration channels. A flash lasts 25 ms, the GDTF
+default, unless the profile has a duration channel. Pulses fill the cycle.
+Each frame shows the mean over its duration, so a slow frame never misses a
+flash. Random timing differs per fixture and shutter channel and repeats in an
+export. Bursts have no group size in GDTF and are drawn as four flashes and a
+rest. Duration and duty cycle written as sub-physical units are not read.
+
+Wheel selection uses the channel sets and slot indices from the
 [GDTF specification](https://github.com/mvrdevelopment/spec/blob/main/gdtf-spec.md).
 The renderer uses 128 px monochrome masks and up to 256 distinct active masks.
 Frost widens the projection and samples progressively blurred masks. Zoom

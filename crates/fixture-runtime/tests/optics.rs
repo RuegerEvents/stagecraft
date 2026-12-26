@@ -55,7 +55,7 @@ fn strobe_is_clocked_and_iris_can_close() {
     let mut frame = rt.defaults().remove(0);
     frame[15] = 255;
     let b = &rt.evaluate(&[&frame]).unwrap().beams[0];
-    assert_eq!(b.strobe_hz, 20.);
+    assert_eq!(b.strobe.hz, 20.);
     assert_eq!(b.level_at(0.01), 1.);
     assert_eq!(b.level_at(0.04), 0.);
     assert_eq!(b.level_at(0.06), 1.);

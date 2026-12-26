@@ -1,5 +1,5 @@
 //! Evaluate optical attributes per geometry instance, then inherit master controls.
-use super::{correction, dmx};
+use super::{correction, dmx, strobe};
 use glam::{Vec2, Vec3, Vec4};
 use stagecraft_gdtf::{ChannelFunction, Gdtf};
 use std::{collections::HashMap, io::Cursor, sync::Arc};
@@ -120,6 +120,20 @@ fn decode(bytes: &[u8]) -> Option<Mask> {
     Some(pixels.pixels().map(|p| ((p[0] as u16 * p[1] as u16) / 255) as u8).collect())
 }
 
+/// Set names of a function without a wheel.
+pub(crate) fn labels(f: &ChannelFunction, width: usize) -> Vec<Slot> {
+    let mut out: Vec<_> = f
+        .sets
+        .iter()
+        .filter_map(|s| {
+            let start = dmx(&s.dmx_from, width)?;
+            Some(Slot { start, name: s.name.clone(), color: None, mask: None, prism: None, wheel: None })
+        })
+        .collect();
+    out.sort_by_key(|s| s.start);
+    out
+}
+
 pub(crate) fn slots(
     file: &Gdtf,
     f: &ChannelFunction,
@@ -182,7 +196,7 @@ pub(crate) struct Optics {
     filter: Vec3,
     pub iris: f32,
     pub zoom: Option<f32>,
-    pub strobe: f32,
+    pub strobe: strobe::Settings,
     pub mask: Option<Mask>,
     pub second: Option<Mask>,
     pub prism: Option<Arc<[Facet]>>,
@@ -206,7 +220,7 @@ impl Default for Optics {
             filter: Vec3::ONE,
             iris: 1.,
             zoom: None,
-            strobe: 0.,
+            strobe: strobe::Settings::default(),
             mask: None,
             second: None,
             prism: None,
@@ -275,19 +289,19 @@ pub(crate) fn supported(a: &str) -> bool {
                 | "Pan"
                 | "Tilt"
                 | "Zoom"
-                | "Shutter1"
-                | "Shutter1Strobe"
-                | "Strobe"
         )
+        || wheel(a, "Shutter")
         || wheel(a, "Color")
         || wheel(a, "Gobo")
+        || strobe::part(a).is_some()
 }
 
 impl Optics {
-    pub fn apply(&mut self, attr: &str, v: f32, slot: Option<&Slot>) {
+    pub fn apply(&mut self, attr: &str, v: f32, slot: Option<&Slot>, channel: u32) {
         let level = v.clamp(0., 1.);
         match attr {
-            "Dimmer" | "Shutter1" => self.gain *= level,
+            "Dimmer" => self.gain *= level,
+            a if wheel(a, "Shutter") => self.gain *= level,
             "ColorAdd_R" | "ColorRGB_Red" | "ColorAdd_G" | "ColorRGB_Green" | "ColorAdd_B" | "ColorRGB_Blue"
             | "ColorAdd_W" | "ColorRGB_White" => {
                 let i = match attr {
@@ -345,7 +359,6 @@ impl Optics {
             "ColorSub_Y" => self.filter.z *= 1. - level,
             "Iris" => self.iris = level,
             "Zoom" if v > 0. => self.zoom = Some(v),
-            "Shutter1Strobe" | "Strobe" => self.strobe = v.max(0.),
             a if wheel(a, "Color") => self.filter *= slot.and_then(|s| s.color).unwrap_or(Vec3::ONE),
             a if wheel(a, "Gobo") => {
                 if let Some(mask) = slot.and_then(|s| s.mask.clone()) {
@@ -356,7 +369,11 @@ impl Optics {
                     }
                 }
             }
-            _ => (),
+            _ => {
+                if let Some(part) = strobe::part(attr) {
+                    self.strobe.apply(&part, v, slot.map(|s| s.name.as_str()), channel);
+                }
+            }
         }
     }
 
@@ -423,7 +440,7 @@ impl Optics {
         }
         self.iris *= parent.iris;
         self.zoom = self.zoom.or(parent.zoom);
-        self.strobe = self.strobe.max(parent.strobe);
+        self.strobe.inherit(&parent.strobe);
         if self.mask.is_none() {
             self.mask = parent.mask.clone();
         }
@@ -438,8 +455,8 @@ mod tests {
         let mut master = Optics::default();
         let mut pixel = Optics::default();
         for attr in ["ColorAdd_R", "ColorAdd_G", "ColorAdd_B", "ColorAdd_W"] {
-            master.apply(attr, if attr == "ColorAdd_W" { 1. } else { 0. }, None);
-            pixel.apply(attr, if attr == "ColorAdd_W" { 0. } else { 1. }, None);
+            master.apply(attr, if attr == "ColorAdd_W" { 1. } else { 0. }, None, 0);
+            pixel.apply(attr, if attr == "ColorAdd_W" { 0. } else { 1. }, None, 0);
         }
         let mut arm = Optics::default();
         arm.inherit(&master);
@@ -458,19 +475,19 @@ mod tests {
             prism: None,
             wheel: None,
         };
-        optics.apply("Gobo1", 0., Some(&slot));
-        optics.apply("Gobo2", 0., None);
+        optics.apply("Gobo1", 0., Some(&slot), 0);
+        optics.apply("Gobo2", 0., None, 0);
         assert_eq!(optics.mask, slot.mask);
     }
     #[test]
     fn hex_emitters_are_independent_and_follow_the_master() {
         for key in ["ColorAdd_RY", "ColorAdd_UV", "ColorAdd_WW", "ColorAdd_CW"] {
             let mut cell = Optics::default();
-            cell.apply(key, 0., None);
+            cell.apply(key, 0., None, 0);
             assert_eq!(cell.color(), Vec3::ZERO);
-            cell.apply(key, 1., None);
+            cell.apply(key, 1., None, 0);
             let mut master = Optics::default();
-            master.apply("Dimmer", 0.5, None);
+            master.apply("Dimmer", 0.5, None, 0);
             cell.inherit(&master);
             assert_eq!(cell.gain, 0.5);
             let c = cell.color();
@@ -482,13 +499,13 @@ mod tests {
     #[test]
     fn hsb_and_white_temperature() {
         let mut light = Optics::default();
-        light.apply("HSB_Saturation", 1., None);
+        light.apply("HSB_Saturation", 1., None, 0);
         for (hue, expected) in [(0., Vec3::X), (120., Vec3::Y), (240., Vec3::Z), (360., Vec3::X)] {
-            light.apply("HSB_Hue", hue, None);
+            light.apply("HSB_Hue", hue, None, 0);
             assert_eq!(light.color(), expected);
         }
         let mut warm = Optics::default();
-        warm.apply("CTC", 3200., None);
+        warm.apply("CTC", 3200., None, 0);
         assert!(warm.emission(6000.).x > warm.emission(6000.).z);
     }
 }

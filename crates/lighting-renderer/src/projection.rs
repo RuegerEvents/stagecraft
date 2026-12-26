@@ -1,7 +1,7 @@
 //! Project wheel masks in the light's coordinate frame. A prism splits
 //! projected flux, while the originating physical aperture remains unique.
 use super::{Light, MASK_SIZE, Mask};
-use fixture_runtime::{Facet, Rotation};
+use fixture_runtime::{Facet, Rotation, Strobe};
 use glam::{Vec2, Vec4};
 use std::sync::Arc;
 
@@ -13,9 +13,34 @@ pub(super) struct Motion {
     wheels: [f64; 2],
     wheel_last: Option<f64>,
     wheel_running: [bool; 2],
+    cycles: f64,
+    /// Time, seed and result of the last strobe. Several passes share a frame.
+    flash: Option<(f64, u64, Strobe, f32)>,
 }
 
 impl Motion {
+    /// Mean transmission since the previous frame. The phase runs on while the
+    /// rate changes, and strobes that start at the same rate flash together.
+    pub fn strobe(&mut self, strobe: Strobe, now: f64, seed: u64) -> f32 {
+        if strobe.hz <= 0. {
+            self.flash = None;
+            return 1.;
+        }
+        let dt = match self.flash {
+            Some((at, id, last, level)) if (at, id, last) == (now, seed, strobe) => return level,
+            Some((at, ..)) => (now - at).clamp(0., 0.25),
+            None => {
+                self.cycles = now * f64::from(strobe.hz);
+                0.
+            }
+        };
+        let from = self.cycles;
+        self.cycles += dt * f64::from(strobe.hz);
+        let level = strobe.mean(from, self.cycles, seed);
+        self.flash = Some((now, seed, strobe, level));
+        level
+    }
+
     pub fn travel(&mut self, wheels: &[Option<fixture_runtime::WheelSpin>; 2], now: f64) -> [f32; 2] {
         let dt = (now - self.wheel_last.replace(now).unwrap_or(now)).max(0.);
         std::array::from_fn(|i| {
@@ -157,6 +182,21 @@ mod tests {
         assert_eq!(m.travel(&wheels(120.), 0.5), [0.5, 0.]);
         assert_eq!(m.travel(&wheels(-120.), 1.5), [2.5, 0.]);
         assert_eq!(m.travel(&wheels(0.), 2.5), [2.5, 0.]);
+    }
+
+    #[test]
+    fn strobe_phase_survives_rate_changes_and_repeated_passes() {
+        let mut m = Motion::default();
+        let hz = |hz| Strobe { hz, ..Strobe::default() };
+        assert_eq!(m.strobe(hz(2.), 10., 0), 1.);
+        let first = m.strobe(hz(2.), 10.05, 0);
+        assert!(first > 0.3 && first < 0.7);
+        assert_eq!(m.strobe(hz(2.), 10.05, 0), first);
+        assert_eq!(m.strobe(hz(2.), 10.2, 0), 0.);
+        // At absolute time the new rate would start inside a flash.
+        assert_eq!(m.strobe(hz(3.), 10.21, 0), 0.);
+        assert!((m.cycles - 20.43).abs() < 1e-5);
+        assert_eq!(m.strobe(hz(0.), 11., 0), 1.);
     }
 
     #[test]

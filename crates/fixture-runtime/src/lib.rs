@@ -3,9 +3,11 @@
 
 mod correction;
 mod optics;
+mod strobe;
 use glam::{Mat4, Vec3};
 pub use optics::{Facet, MASK_SIZE, Mask, Rotation, WheelSpin};
 use stagecraft_gdtf::{FixtureMesh, Gdtf, GeometryKind, Lod, PatchedChannel};
+pub use strobe::{Length, Pattern, Strobe, Wave};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Gate {
@@ -244,7 +246,7 @@ pub struct Beam {
     pub radius_mm: f32,
     pub color: Vec3,
     pub iris: f32,
-    pub strobe_hz: f32,
+    pub strobe: Strobe,
     pub gobo: Option<Mask>,
     pub gobo2: Option<Mask>,
     pub prism: Option<std::sync::Arc<[Facet]>>,
@@ -256,7 +258,7 @@ pub struct Beam {
 
 impl Beam {
     pub fn animated(&self) -> bool {
-        self.strobe_hz > 0.
+        self.strobe.hz > 0.
             || self.wheels.iter().flatten().any(|w| w.speed_dps != 0.)
             || (self.gobo.is_some() && self.rotation[0].speed_dps != 0.)
             || (self.gobo2.is_some() && self.rotation[1].speed_dps != 0.)
@@ -265,7 +267,12 @@ impl Beam {
 
     /// Time in seconds, supplied by the preview or console clock.
     pub fn level_at(&self, seconds: f64) -> f32 {
-        if self.iris == 0. || (seconds * self.strobe_hz as f64).rem_euclid(1.) >= 0.5 { 0. } else { self.intensity }
+        self.steady_level() * self.strobe.level(seconds * f64::from(self.strobe.hz), 0)
+    }
+
+    /// Intensity with the strobe held open.
+    pub fn steady_level(&self) -> f32 {
+        if self.iris == 0. { 0. } else { self.intensity }
     }
 }
 
@@ -448,7 +455,11 @@ impl Runtime {
                         .collect();
                     sets.sort_by_key(|s| s.start);
                     let (from, to) = (from * scale, to * scale);
-                    let slots = optics::slots(gdtf, f, width, &mut masks, &mut warnings);
+                    let slots = if attribute == "StrobeMode" {
+                        optics::labels(f, width)
+                    } else {
+                        optics::slots(gdtf, f, width, &mut masks, &mut warnings)
+                    };
                     // Some fixtures declare a zero physical range but label both endpoints.
                     // Only treat a mixer as continuous if its channel sets identify them.
                     let endpoint = |label: &str, raw| {
@@ -461,6 +472,13 @@ impl Runtime {
                         && endpoint("Full RGB", max_value(width))
                     {
                         ("CctRgbCrossfade".to_owned(), 0., 1.)
+                    } else if attribute == "StrobeDuration" && matches!(from.max(to), 1. | 100.) {
+                        // Seconds by the standard. A range of one names a share of the cycle.
+                        let unit = from.max(to);
+                        for s in &mut sets {
+                            s.physical = s.physical.map(|(a, b)| (a / unit, b / unit));
+                        }
+                        (strobe::CYCLE.to_owned(), from / unit, to / unit)
                     } else {
                         (attribute.clone(), from, to)
                     };
@@ -546,7 +564,7 @@ impl Runtime {
         let mut optics = vec![optics::Optics::default(); pose.len()];
         let mut channels = Vec::with_capacity(self.channels.len());
         let raw = self.channels.iter().map(|ch| ch.read(breaks)).collect::<Result<Vec<_>, _>>()?;
-        for (ch, &level) in self.channels.iter().zip(&raw) {
+        for (index, (ch, &level)) in self.channels.iter().zip(&raw).enumerate() {
             let value = ch.physical_in(level, &raw);
             channels.push(value.as_ref().map(|a| a.value));
             if let Some(Active { range, value, slot }) = value {
@@ -555,7 +573,7 @@ impl Runtime {
                     match range.attribute.as_str() {
                         "Pan" => pose[i] *= Mat4::from_rotation_z(v.to_radians()),
                         "Tilt" => pose[i] *= Mat4::from_rotation_x(v.to_radians()),
-                        attribute => optics[i].apply(attribute, v, slot),
+                        attribute => optics[i].apply(attribute, v, slot, index as u32),
                     }
                 }
             }
@@ -583,7 +601,7 @@ impl Runtime {
                     gobo2: optics[i].second.clone(),
                     iris: optics[i].iris,
                     gobo: optics[i].mask.clone(),
-                    strobe_hz: optics[i].strobe,
+                    strobe: optics[i].strobe.strobe(),
                     radius_mm: data.beam_radius_m * 1000.,
                     intensity: if data.beam_type == "None" { 0. } else { optics[i].gain },
                 });

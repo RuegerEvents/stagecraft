@@ -223,8 +223,8 @@ doubles or halves the rendered light without changing DMX. Missing luminous
 flux is estimated per fixture and shared among its emitters. See the
 [BeamCraft rendering notes](../beamcraft/README.md#rendering).
 
-The preview simulates pan, tilt, dimmer, simple shutters, RGBW, HSB, CMY, zoom,
-iris, basic periodic strobe, colour wheels, indexed and rotating PNG gobos,
+The preview simulates pan, tilt, dimmer, shutters, RGBW, HSB, CMY, zoom,
+iris, strobe with pulses and random patterns, colour wheels, indexed and rotating PNG gobos,
 wheel travel, prism facets, frost and multicell
 fixtures. Amber, warm and cool white, colour temperature, CTO, CTB and tint use approximate
 display colours. UV appears violet to show which pixels are active. Nested RGBW
