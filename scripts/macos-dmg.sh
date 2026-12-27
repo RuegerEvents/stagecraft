@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build StageCraft.app (Apple Silicon) and wrap it in a drag-to-Applications disk image.
+# Build StageCraft.app (Apple Silicon) and wrap it, with BeamCraft.app and FixtureCraft.app,
+# in a drag-to-Applications disk image.
 #
 #   scripts/macos-dmg.sh [version]      → dist/StageCraft-<version>-macos-arm64.dmg
 #
-# The app is ad-hoc signed only (no Developer ID, no notarization): the first start needs
+# The apps are ad-hoc signed only (no Developer ID, no notarization): the first start needs
 # right-click → Open, or: xattr -dr com.apple.quarantine /Applications/StageCraft.app
 set -euo pipefail
 
@@ -136,6 +137,12 @@ if [[ "${STAGECRAFT_APP_ONLY:-0}" == 1 ]]; then exit 0; fi
 STAGE="$DIST/dmg"
 rm -rf "$STAGE" && mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
+# StageCraft.app carries both tools for its own menus. These are for opening them directly.
+for tool in BeamCraft FixtureCraft; do
+  if [[ -f scripts/macos-companion.sh && -f "crates/$(echo "$tool" | tr '[:upper:]' '[:lower:]')/Cargo.toml" ]]; then
+    STAGECRAFT_DIST="$STAGE" scripts/macos-companion.sh "$tool"
+  fi
+done
 ln -s /Applications "$STAGE/Applications"
 # An explicit size and file system: left to itself, hdiutil on GitHub's macOS runners
 # misjudges the image and fails with "No space left on device". Retried, since it can

@@ -31,7 +31,11 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - name: Create the release (unless it exists)
-        run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "StageCraft $TAG" --generate-notes --verify-tag
+        # docs/releases/<tag>.md is the text of the release.
+        run: |
+          notes=(--generate-notes)
+          if [ -f "docs/releases/$TAG.md" ]; then notes=(--notes-file "docs/releases/$TAG.md"); fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "StageCraft $TAG" --verify-tag "${notes[@]}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

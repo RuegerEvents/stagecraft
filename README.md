@@ -124,15 +124,13 @@ FixtureCraft opens GDTF profiles, shows how they react to DMX and repairs them.
 Download the latest build from
 [Releases](https://github.com/RuegerEvents/stagecraft/releases/latest):
 
-- **macOS (Apple Silicon):** open the `.dmg` and drag StageCraft into Applications.
-  The app is not notarized yet, so open it the first time with right-click → Open (or run
-  `xattr -dr com.apple.quarantine /Applications/StageCraft.app`).
-- **Windows and Linux:** unpack the archive and run `stagecraft`. These builds are new
-  and less tested than macOS.
+- **macOS (Apple Silicon):** open the `.dmg` and drag the three apps into Applications.
+  They are not notarized yet, so open each the first time with right-click → Open (or run
+  `xattr -dr com.apple.quarantine` on it).
+- **Windows and Linux:** unpack the archive and run `stagecraft`, `beamcraft` or
+  `fixturecraft`. Keep them in one folder. These builds are less tested than macOS.
 
-Release 0.2.0 contains StageCraft only. BeamCraft and FixtureCraft come with the next
-release, until then build them from source. BeamCraft needs
-[FFmpeg](https://ffmpeg.org) to export MP4 and import video.
+BeamCraft needs [FFmpeg](https://ffmpeg.org) to export MP4 and import video.
 
 ## Build from source
 
