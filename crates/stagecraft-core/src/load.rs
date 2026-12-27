@@ -216,6 +216,8 @@ pub struct Report {
     pub trusses: Vec<Row>,
     pub runs: Vec<Row>,
     pub battens: Vec<Row>,
+    /// Building beams; their own weight is the building's and counts as 0.
+    pub beams: Vec<Row>,
     pub hoists: Vec<Row>,
     /// Stands, subs and supports. Rows describe complete branches and overlap
     /// with their children, so adding them would double-count the same mass.
@@ -263,6 +265,7 @@ pub fn report(doc: &Document, only: &[Id]) -> Report {
             ObjectKind::Truss { .. } => rep.trusses.push(row(o, &index, None)),
             ObjectKind::TrussRun { .. } => rep.runs.push(row(o, &index, None)),
             ObjectKind::Batten { max_load, .. } => rep.battens.push(row(o, &index, Some(*max_load))),
+            ObjectKind::Beam { max_load, .. } => rep.beams.push(row(o, &index, *max_load)),
             ObjectKind::Support { .. } => rep.supports.push(row(o, &index, None)),
             ObjectKind::Model { .. } if crate::array::spec(o).is_some() => rep.arrays.push(row(o, &index, None)),
             ObjectKind::Model { .. }
@@ -285,6 +288,7 @@ pub fn report(doc: &Document, only: &[Id]) -> Report {
         matches!(
             o.kind,
             ObjectKind::Batten { .. }
+                | ObjectKind::Beam { .. }
                 | ObjectKind::Hoist { .. }
                 | ObjectKind::TrussRun { .. }
                 | ObjectKind::Truss { .. }

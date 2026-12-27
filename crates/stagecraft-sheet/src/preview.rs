@@ -114,7 +114,7 @@ pub fn make(doc: &Document, render: Option<&Render>) -> Option<Preview> {
         }
         let [w, h] = [size[0] - 2.0 * MARGIN, size[1] - 2.0 * MARGIN];
         let vp = viewport(
-            ViewKind::Rendered { eye: None, target: None },
+            ViewKind::Rendered { eye: None, target: None, fov: None, shift: None },
             1.0,
             Some([[-w / 2.0, -h / 2.0], [w / 2.0, h / 2.0]]),
             [size[0] / 2.0, size[1] / 2.0],

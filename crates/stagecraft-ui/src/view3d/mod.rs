@@ -172,6 +172,7 @@ pub(crate) fn uniforms(v: &View3d, pal: &Palette3d, ppp: f32) -> gpu::Uniforms {
         M::Curtain => pal.curtain,
         M::Masking => pal.masking,
         M::Deck => pal.deck,
+        M::Timber => pal.timber,
     };
     for m in M::ALL {
         u.colors[m.index() as usize] = lin(colour(m));
@@ -375,6 +376,9 @@ fn overlay(ui: &mut Ui, s: &mut Studio, rect: egui::Rect) {
         let p = if ortho { Projection::Perspective } else { Projection::Orthographic };
         let _ = s.run("ui.camera", json!({ "projection": p }));
     }
+    if !ortho {
+        focal_control(&mut child, s);
+    }
     section_controls(&mut child, s);
     let r = crate::chrome::icon(&mut child, t("menu.zoom_fit"), "fit", 22.0, 16.0, false, t("menu.zoom_fit"));
     if r.clicked() {
@@ -403,6 +407,17 @@ fn triad(ui: &Ui, cam: &Camera3d, rect: egui::Rect, c: &theme::Tokens) {
         p.line_segment([o, o + d], egui::Stroke::new(2.0, col));
         let at = o + d + d.normalized() * 8.0;
         p.text(at, Align2::CENTER_CENTER, name, theme::proportional(10.5), col);
+    }
+}
+
+/// The focal length, shown for 35 mm film. The eye stays where it is, as when zooming a lens.
+fn focal_control(ui: &mut Ui, s: &mut Studio) {
+    let mut mm = camera::focal_length(s.ui.view3d.camera.fov);
+    let drag = egui::DragValue::new(&mut mm).speed(0.25).fixed_decimals(0).suffix(" mm");
+    let r = ui.add(drag).on_hover_text(t("view3d.focal_hint"));
+    widgets::name(&r, Role::SpinButton, t("view3d.focal"));
+    if r.changed() {
+        let _ = s.run("ui.camera", json!({ "fov": camera::fov_of_focal(mm) }));
     }
 }
 

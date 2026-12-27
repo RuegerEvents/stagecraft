@@ -173,6 +173,14 @@ pub enum ViewKind {
         eye: Option<P3>,
         #[serde(default)]
         target: Option<P3>,
+        /// Vertical field of view in degrees, 10–120. Default 40 (a 33 mm lens on 35 mm
+        /// film, 24 mm high).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fov: Option<f64>,
+        /// Lens shift: the frame moved [right, up] in the picture plane, as a fraction of
+        /// the picture height, −2…2. Uprights stay vertical, unlike when the camera tilts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shift: Option<P2>,
     },
     /// An embedded still, independent of the current scene and GPU.
     BeautyShot,
@@ -180,6 +188,9 @@ pub enum ViewKind {
     /// or of the tags shown.
     FixtureList,
 }
+
+/// Vertical fields of view a 3D camera takes, degrees.
+pub const FOV_RANGE: std::ops::RangeInclusive<f64> = 10.0..=120.0;
 
 impl ViewKind {
     pub fn name(&self) -> &'static str {

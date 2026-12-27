@@ -1149,6 +1149,28 @@ fn viewport_fields(ui: &mut Ui, s: &mut Studio, doc: &Document, vp: &Viewport, s
             ui.end_row();
         }
 
+        if let ViewKind::Rendered { eye, target, fov, shift } = vp.view {
+            use crate::view3d::camera::{DEFAULT_FOV, focal_length, fov_of_focal};
+            let view = |eye, target, fov, shift| json!({ "view": ViewKind::Rendered { eye, target, fov, shift } });
+            crate::widgets::prop_label(ui, t("sheets.camera"));
+            let take = button(ui, t("sheets.camera_take"), "Use 3D view camera");
+            if take.on_hover_text(t("sheets.camera_take_hint")).clicked() {
+                let cam = s.ui.view3d.camera;
+                up(s, view(Some(cam.eye().to_array()), Some(cam.target.to_array()), Some(cam.fov), None));
+            }
+            ui.end_row();
+            crate::widgets::prop_label(ui, format!("{} (mm)", t("view3d.focal")));
+            let now = format!("{:.0}", focal_length(fov.unwrap_or(DEFAULT_FOV)));
+            let id = egui::Id::unique(("vp_focal", salt, vp.id));
+            if let Some(v) = edit_field(ui, id, &now, f32::INFINITY, "Viewport focal length") {
+                match v.trim().trim_end_matches("mm").trim().replace(',', ".").parse::<f64>() {
+                    Ok(mm) if mm > 0.0 => up(s, view(eye, target, Some(fov_of_focal(mm)), shift)),
+                    _ => s.ui.error(tf("status.bad_number", &[("text", &v)])),
+                }
+            }
+            ui.end_row();
+        }
+
         if !matches!(vp.view, ViewKind::FixtureList | ViewKind::BeautyShot) {
             crate::widgets::prop_label(ui, t("sheets.scale"));
             let r = crate::widgets::combo_w(ui.available_width() - 8.0, ("vp_scale", salt))

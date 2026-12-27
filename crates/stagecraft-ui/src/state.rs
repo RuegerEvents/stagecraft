@@ -40,6 +40,10 @@ pub enum Tool {
     Support,
     Hoist,
     Ceiling,
+    /// A building beam between two points; things hang on it like on truss.
+    Beam,
+    Stair,
+    Railing,
 }
 
 impl Tool {
@@ -55,7 +59,7 @@ impl Tool {
         Tool::Truss,
         Tool::Fixture,
     ];
-    pub const STAGE: [Tool; 9] = [
+    pub const STAGE: [Tool; 12] = [
         Tool::Run,
         Tool::Batten,
         Tool::Curtain,
@@ -65,8 +69,11 @@ impl Tool {
         Tool::Support,
         Tool::Hoist,
         Tool::Ceiling,
+        Tool::Beam,
+        Tool::Stair,
+        Tool::Railing,
     ];
-    pub const ALL: [Tool; 18] = [
+    pub const ALL: [Tool; 21] = [
         Tool::Select,
         Tool::Move,
         Tool::Rotate,
@@ -85,6 +92,9 @@ impl Tool {
         Tool::Support,
         Tool::Hoist,
         Tool::Ceiling,
+        Tool::Beam,
+        Tool::Stair,
+        Tool::Railing,
     ];
 
     /// Catalog key of the tool's name.
@@ -108,6 +118,9 @@ impl Tool {
             Tool::Support => "tool.support",
             Tool::Hoist => "tool.hoist",
             Tool::Ceiling => "tool.ceiling",
+            Tool::Beam => "tool.beam",
+            Tool::Stair => "tool.stair",
+            Tool::Railing => "tool.railing",
         }
     }
 
@@ -129,7 +142,13 @@ impl Tool {
             Tool::Curtain => Key::C,
             Tool::Platform => Key::P,
             Tool::Hoist => Key::H,
-            Tool::Proscenium | Tool::Wings | Tool::Support | Tool::Ceiling => return None,
+            Tool::Proscenium
+            | Tool::Wings
+            | Tool::Support
+            | Tool::Ceiling
+            | Tool::Beam
+            | Tool::Stair
+            | Tool::Railing => return None,
         })
     }
 
@@ -146,6 +165,8 @@ impl Tool {
                 | Tool::Run
                 | Tool::Curtain
                 | Tool::Ceiling
+                | Tool::Beam
+                | Tool::Railing
         )
     }
 }
@@ -408,6 +429,13 @@ pub struct ToolOptions {
     pub support_preset: String,
     pub hoist_height: f64,
     pub ceiling_height: f64,
+    /// Cross-section of new beams and the height of their axis, mm.
+    pub beam_width: f64,
+    pub beam_height: f64,
+    pub beam_level: f64,
+    pub stair_width: f64,
+    pub stair_rise: f64,
+    pub railing_height: f64,
     /// Library key of the type the fixture tool places; empty = generic fixture.
     pub fixture_type: String,
     pub fixture_mode: String,
@@ -445,6 +473,12 @@ impl Default for ToolOptions {
             support_preset: "Base plate 600".into(),
             hoist_height: 9000.0,
             ceiling_height: 9000.0,
+            beam_width: 200.0,
+            beam_height: 300.0,
+            beam_level: 6000.0,
+            stair_width: 1200.0,
+            stair_rise: 3000.0,
+            railing_height: 1000.0,
             fixture_type: String::new(),
             fixture_mode: String::new(),
         }

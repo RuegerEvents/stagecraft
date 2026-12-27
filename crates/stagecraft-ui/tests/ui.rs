@@ -1030,10 +1030,10 @@ fn tools_sit_in_the_palette_and_tool_bar_commands_that_do_not_fit_go_into_a_menu
     h.run();
     assert_eq!(h.state().ui.tool, stagecraft_ui::Tool::Ceiling);
     // A folded palette section hides its tools; unfolded they are back.
-    h.get_by_label("Section Stage").click();
+    h.get_by_label("Section Building").click();
     h.run();
     assert!(h.query_by_label("Tool Ceiling").is_none());
-    h.get_by_label("Section Stage").click();
+    h.get_by_label("Section Building").click();
     h.run();
     assert!(h.query_by_label("Tool Ceiling").is_some());
     // A narrow window: the tool bar's last groups move into the ⋯ menu; the palette stays
@@ -1330,4 +1330,40 @@ fn manual_zoom_slider_edits_mixed_fixtures_in_one_undo() {
     assert_eq!(angles(h.state()), vec![13., 26.]);
     run(&mut h, "selection.set", json!({"ids":[ids[0]]}));
     h.get_by_role_and_label(egui::Role::Slider, "Inspector Manual zoom");
+}
+
+#[test]
+fn building_tools_draw_a_beam_to_hang_on_a_stair_and_a_railing() {
+    let mut h = harness(Engine::new());
+    run(&mut h, "ui.zoom", json!({ "scale": 0.05 }));
+    run(&mut h, "ui.pan", json!({ "center": [3000, 2000] }));
+    run(&mut h, "ui.set_tool_options", json!({ "beam_width": 240, "beam_height": 360, "beam_level": 7000 }));
+    run(&mut h, "ui.set_tool", json!({ "tool": "beam" }));
+    click_world(&mut h, [0.0, 0.0]);
+    click_world(&mut h, [6000.0, 0.0]);
+    let beam = objects_of(&h, "beam").remove(0);
+    assert_eq!(beam.placement.position, [0.0, 0.0, 7000.0]);
+    let ObjectKind::Beam { length, width, height, .. } = beam.kind else { unreachable!() };
+    assert_eq!((length, width, height), (6000.0, 240.0, 360.0));
+    // A fixture clicked onto it hangs under it, like on a truss.
+    run(&mut h, "ui.set_tool", json!({ "tool": "fixture" }));
+    click_world(&mut h, [2000.0, 60.0]);
+    let f = objects_of(&h, "fixture").remove(0);
+    assert_eq!((f.parent, f.placement.position), (Some(beam.id), [2000.0, 0.0, -180.0]));
+    run(&mut h, "ui.set_tool", json!({ "tool": "stair" }));
+    click_world(&mut h, [1000.0, 1000.0]);
+    assert_eq!(objects_of(&h, "stair").len(), 1);
+    run(&mut h, "ui.set_tool", json!({ "tool": "select" }));
+    h.run();
+    for field in ["Rise", "Steps", "Tread depth", "Solid"] {
+        assert!(h.query_by_label(&format!("Inspector {field}")).is_some(), "{field}");
+    }
+    run(&mut h, "ui.set_tool", json!({ "tool": "railing" }));
+    for p in [[3000.0, 1000.0], [6000.0, 1000.0], [6000.0, 4000.0]] {
+        click_world(&mut h, p);
+    }
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let ObjectKind::Railing { path, .. } = &objects_of(&h, "railing")[0].kind else { unreachable!() };
+    assert_eq!(path.len(), 3);
 }

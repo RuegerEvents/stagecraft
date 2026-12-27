@@ -41,10 +41,12 @@ pub enum MaterialClass {
     Masking,
     /// Platform decks.
     Deck,
+    /// Wood of the building: beams, stairs, railings.
+    Timber,
 }
 
 impl MaterialClass {
-    pub const ALL: [MaterialClass; 9] = [
+    pub const ALL: [MaterialClass; 10] = [
         MaterialClass::Generic,
         MaterialClass::Floor,
         MaterialClass::Wall,
@@ -54,6 +56,7 @@ impl MaterialClass {
         MaterialClass::Curtain,
         MaterialClass::Masking,
         MaterialClass::Deck,
+        MaterialClass::Timber,
     ];
 
     /// Cloth takes the object's own colour (the mesh tint) when it has one.
@@ -216,29 +219,60 @@ impl Mesh {
         }
     }
 
+    /// A straight bar of rectangular section around the axis `a`–`b`: `width` level across,
+    /// `height` square to both (upright for a level bar).
+    pub fn bar(&mut self, a: DVec3, b: DVec3, width: f64, height: f64) {
+        let axis = b - a;
+        if axis.length() < 1e-9 {
+            return;
+        }
+        let dir = axis.normalize();
+        let level = DVec3::Z.cross(dir);
+        let side = if level.length() < 1e-9 { DVec3::Y } else { level.normalize() };
+        let (s, u) = (side * (width / 2.0), dir.cross(side) * (height / 2.0));
+        let ring = |p: DVec3| [p + s - u, p + s + u, p - s + u, p - s - u];
+        let (r, q) = (ring(a), ring(b));
+        self.quad(r[3], r[2], r[1], r[0]);
+        self.quad(q[0], q[1], q[2], q[3]);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            self.quad(r[i], r[j], q[j], q[i]);
+        }
+    }
+
     /// A prism: the counter-clockwise plan outline from `z0` up to `z1`.
     pub fn extrude(&mut self, outline: &[[f64; 2]], z0: f64, z1: f64) {
+        self.slab(outline, |_| z0, z1 - z0);
+    }
+
+    /// A slab over a plan outline: its underside at `under` (a plane over the plan), its
+    /// top `thickness` straight above.
+    pub fn slab(&mut self, outline: &[[f64; 2]], under: impl Fn([f64; 2]) -> f64, thickness: f64) {
         let mut pts = outline.to_vec();
         if pts.len() > 1 && crate::math::dist(pts[0], pts[pts.len() - 1]) < 1e-9 {
             pts.pop();
         }
-        if pts.len() < 3 || z1 <= z0 {
+        if pts.len() < 3 || thickness <= 0.0 {
             return;
         }
         if crate::math::signed_area2(&pts) < 0.0 {
             pts.reverse();
         }
         let tris = crate::math::triangulate(&pts);
-        let at = |p: [f64; 2], z: f64| DVec3::new(p[0], p[1], z);
-        let top: Vec<DVec3> = pts.iter().map(|p| at(*p, z1)).collect();
-        self.flat(&top, &tris, DVec3::Z);
-        let bottom: Vec<DVec3> = pts.iter().map(|p| at(*p, z0)).collect();
+        let low = |p: [f64; 2]| DVec3::new(p[0], p[1], under(p));
+        let high = |p: [f64; 2]| low(p) + DVec3::Z * thickness;
+        // The plane's normal, from its rise per mm in x and y.
+        let (o, z) = (pts[0], under(pts[0]));
+        let up = DVec3::new(z - under([o[0] + 1.0, o[1]]), z - under([o[0], o[1] + 1.0]), 1.0).normalize();
+        let top: Vec<DVec3> = pts.iter().map(|p| high(*p)).collect();
+        self.flat(&top, &tris, up);
+        let bottom: Vec<DVec3> = pts.iter().map(|p| low(*p)).collect();
         let flipped: Vec<[usize; 3]> = tris.iter().map(|t| [t[0], t[2], t[1]]).collect();
-        self.flat(&bottom, &flipped, -DVec3::Z);
+        self.flat(&bottom, &flipped, -up);
         let n = pts.len();
         for i in 0..n {
             let (a, b) = (pts[i], pts[(i + 1) % n]);
-            self.quad(at(a, z0), at(b, z0), at(b, z1), at(a, z1));
+            self.quad(low(a), low(b), high(b), high(a));
         }
     }
 
@@ -326,6 +360,17 @@ impl Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bar_is_a_closed_box_facing_out_in_every_direction() {
+        for b in [[1000.0, 0.0, 0.0], [300.0, -400.0, 500.0], [0.0, 0.0, 700.0], [0.0, 0.0, -700.0]] {
+            let mut m = Mesh::empty();
+            let b = DVec3::from_array(b);
+            m.bar(DVec3::ZERO, b, 40.0, 100.0);
+            assert!(m.is_watertight());
+            assert!((m.volume() - b.length() * 4000.0).abs() < 10.0, "{b}: {}", m.volume());
+        }
+    }
 
     #[test]
     fn a_cuboid_is_closed_and_points_outwards() {

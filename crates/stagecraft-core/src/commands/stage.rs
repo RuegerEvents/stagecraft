@@ -12,7 +12,7 @@ use crate::command::{CmdError, CmdResult, Kind, Registry};
 use crate::engine::Ctx;
 use crate::geom::{local_for_world, world};
 use crate::model::{
-    Document, Gather, Id, MaskingRole, ObjectKind, P2, P3, Placement, SupportStyle, Understructure, parse_color,
+    Document, Gather, Id, MaskingRole, ObjectKind, P2, P3, Placement, Slope, SupportStyle, Understructure, parse_color,
 };
 
 pub(super) fn register(r: &mut Registry) {
@@ -66,11 +66,16 @@ pub(super) fn register(r: &mut Registry) {
     r.add("support.update", Kind::Edit, "Change a base plate, stand or ground support base", support_update);
     r.add("hoist.create", Kind::Edit, "Create a chain hoist or rigging point", hoist);
     r.add("hoist.update", Kind::Edit, "Change capacity or weight of a hoist", hoist_update);
-    r.add("ceiling.create", Kind::Edit, "Create a ceiling: a closed outline at a height", ceiling);
+    r.add(
+        "ceiling.create",
+        Kind::Edit,
+        "Create a ceiling or roof slope: a closed outline at a height, level or pitched",
+        ceiling,
+    );
     r.add(
         "ceiling.update",
         Kind::Edit,
-        "Change outline, height, thickness or plan visibility of a ceiling",
+        "Change outline, height, pitch, thickness or plan visibility of a ceiling",
         ceiling_update,
     );
 }
@@ -83,7 +88,7 @@ fn color(c: Option<String>, default: &str) -> Result<String, CmdError> {
     }
 }
 
-fn opt_positive(fields: &[(&str, Option<f64>)]) -> Result<(), CmdError> {
+pub(super) fn opt_positive(fields: &[(&str, Option<f64>)]) -> Result<(), CmdError> {
     for (what, v) in fields {
         if let Some(v) = v {
             positive(what, *v)?;
@@ -92,11 +97,11 @@ fn opt_positive(fields: &[(&str, Option<f64>)]) -> Result<(), CmdError> {
     Ok(())
 }
 
-fn non_negative(what: &str, v: f64) -> Result<(), CmdError> {
+pub(super) fn non_negative(what: &str, v: f64) -> Result<(), CmdError> {
     if v >= 0.0 && v.is_finite() { Ok(()) } else { Err(CmdError::invalid_args(format!("{what} must be zero or more"))) }
 }
 
-fn set<T>(slot: &mut T, v: Option<T>) {
+pub(super) fn set<T>(slot: &mut T, v: Option<T>) {
     if let Some(v) = v {
         *slot = v;
     }
@@ -1000,6 +1005,29 @@ struct CeilingArgs {
     /// Draw the outline (dashed) in plan. Default true.
     #[serde(default = "yes")]
     show_in_plan: bool,
+    /// Pitch, for a roof. Default: level.
+    slope: Option<SlopeArg>,
+}
+
+/// The pitch of a roof. The outline stays the outline in plan.
+#[derive(Deserialize, JsonSchema)]
+struct SlopeArg {
+    /// Pitch in degrees, above -89 and below 89. 0 = level.
+    angle: f64,
+    /// Plan direction in which it rises, degrees counter-clockwise from +x.
+    direction: f64,
+    /// The plan point, mm, where the underside is at `height`. Default: the outline's
+    /// first point.
+    pivot: Option<P2>,
+}
+
+fn slope(a: Option<SlopeArg>, outline: &[P2]) -> Result<Option<Slope>, CmdError> {
+    let Some(a) = a else { return Ok(None) };
+    if !(a.angle.abs() < 89.0 && a.direction.is_finite()) {
+        return Err(CmdError::invalid_args("a slope's angle must be between -89 and 89 degrees"));
+    }
+    let pivot = a.pivot.unwrap_or(outline[0]);
+    Ok((a.angle != 0.0).then_some(Slope { angle: a.angle, direction: a.direction, pivot }))
 }
 
 fn d9000() -> f64 {
@@ -1015,7 +1043,14 @@ fn ceiling(ctx: &mut Ctx, a: CeilingArgs) -> CmdResult {
     }
     positive("thickness", a.thickness)?;
     let p = Placement { position: [0.0, 0.0, a.height], ..Default::default() };
-    let kind = ObjectKind::Ceiling { outline: a.outline, thickness: a.thickness, show_in_plan: a.show_in_plan };
+    let slope = slope(a.slope, &a.outline)?;
+    let kind = ObjectKind::Ceiling {
+        outline: a.outline,
+        thickness: a.thickness,
+        show_in_plan: a.show_in_plan,
+        slope,
+        dormers: Vec::new(),
+    };
     insert(ctx, a.common, "Ceiling", p, kind)
 }
 
@@ -1029,6 +1064,8 @@ struct CeilingUpdateArgs {
     /// mm.
     thickness: Option<f64>,
     show_in_plan: Option<bool>,
+    /// New pitch (replaces the old one; angle 0 = level).
+    slope: Option<SlopeArg>,
 }
 
 fn ceiling_update(ctx: &mut Ctx, a: CeilingUpdateArgs) -> CmdResult {
@@ -1038,11 +1075,21 @@ fn ceiling_update(ctx: &mut Ctx, a: CeilingUpdateArgs) -> CmdResult {
     opt_positive(&[("thickness", a.thickness)])?;
     let o = kind_mut(ctx, a.id, "ceiling")?;
     set(&mut o.placement.position[2], a.height);
-    let ObjectKind::Ceiling { outline, thickness, show_in_plan } = &mut o.kind else { unreachable!() };
+    let ObjectKind::Ceiling { outline, thickness, show_in_plan, slope: pitch, .. } = &mut o.kind else {
+        unreachable!()
+    };
     set(outline, a.outline);
     set(thickness, a.thickness);
     set(show_in_plan, a.show_in_plan);
-    Ok(json!(o.kind))
+    if a.slope.is_some() {
+        *pitch = slope(a.slope, outline)?;
+    }
+    let mut out = json!(o.kind);
+    let bad = super::building::not_fitting(&o.kind);
+    if !bad.is_empty() {
+        out["dormers_not_fitting"] = json!(bad);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

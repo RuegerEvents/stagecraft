@@ -87,7 +87,7 @@ impl Offscreen {
 
     /// The image of one `rendered` viewport, from the cache when nothing it shows changed.
     pub fn render(&mut self, doc: &Document, vp: &Viewport) -> Option<ImageData> {
-        let ViewKind::Rendered { eye, target } = vp.view else { return None };
+        let ViewKind::Rendered { eye, target, fov, shift } = vp.view else { return None };
         let crop = stagecraft_sheet::compose::effective_crop(doc, vp, stagecraft_sheet::default_source())?;
         let paper = [(crop[1][0] - crop[0][0]) / vp.scale, (crop[1][1] - crop[0][1]) / vp.scale];
         let k = (PX_PER_MM).min(MAX_PX / paper[0].max(paper[1]).max(1.0));
@@ -112,6 +112,8 @@ impl Offscreen {
         v.grid = false;
         v.camera.rect = Rect::from_min_size(Pos2::ZERO, vec2(size[0] as f32, size[1] as f32));
         v.scene.sync(doc, &ids, &[], &v.camera);
+        v.camera.fov = fov.unwrap_or(super::camera::DEFAULT_FOV);
+        v.camera.shift = shift.unwrap_or_default();
         match (eye, target) {
             (Some(e), t) => {
                 let t = t.map(DVec3::from_array).or_else(|| v.scene.bounds().map(|(lo, hi)| (lo + hi) / 2.0));

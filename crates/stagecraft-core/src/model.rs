@@ -21,9 +21,10 @@ pub type P3 = [f64; 3];
 /// type library. 3: layer sketches, sketch-backed walls/floors and reference
 /// dimensions. 4: underlays (image, PDF, SVG, DXF assets) and notes. 5: the project
 /// unit (`meta.units`) and the dimension format `project` (default of new documents).
+/// 6: beams, stairs, railings, sloped ceilings with dormers, walls with a sloped top.
 /// Older files load unchanged (the new maps start empty, the unit is mm, and a missing
 /// dimension format stays `m_sup_mm`).
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Document {
@@ -399,6 +400,53 @@ pub enum DoorSwing {
     Right,
 }
 
+/// The pitch of a ceiling: a roof slope. Lengths and outlines stay plan lengths.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Slope {
+    /// Pitch in degrees, above -89 and below 89.
+    pub angle: f64,
+    /// Plan direction in which it rises, degrees counter-clockwise from +x.
+    pub direction: f64,
+    /// The plan point, mm, where the underside is at the ceiling's height.
+    pub pivot: P2,
+}
+
+/// A gabled dormer on an edge of a ceiling: a triangle in plan. Its gable stands on the
+/// edge, its ridge runs square to the edge into the roof.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Dormer {
+    /// Middle of the base along the ceiling's outline, mm from its first point.
+    pub at: f64,
+    /// Width of the base, mm.
+    pub width: f64,
+    /// How far the ridge runs into the roof in plan, mm.
+    pub depth: f64,
+    /// Peak of the gable above the roof's underside at the edge, mm.
+    pub height: f64,
+}
+
+/// A landing of a stair: a tread that is deeper than the others.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Landing {
+    /// Which step it is: 10 = after climbing ten steps.
+    pub after: u32,
+    /// Depth along the stair, mm.
+    pub depth: f64,
+}
+
+/// What fills a railing between its posts.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Infill {
+    /// Upright bars, at most 120 mm apart.
+    #[default]
+    Balusters,
+    /// Level bars.
+    Bars,
+    /// Handrail and posts only.
+    None,
+}
+
 /// What an object is. Geometry is local to the object's placement.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -413,6 +461,11 @@ pub enum ObjectKind {
         thickness: f64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         openings: Vec<Opening>,
+        /// The top edge as [distance along the centre line, height] points, mm, with
+        /// straight lines between them; two points at one distance make a step. Empty =
+        /// level at `height`, else `height` is its highest point.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        top: Vec<P2>,
     },
     /// A straight truss piece along local +x, starting at the placement.
     Truss { length: f64, profile: String },
@@ -553,9 +606,51 @@ pub enum ObjectKind {
     },
     /// A chain hoist or rigging point. Origin: the hook; the body is above it.
     Hoist { capacity_kg: f64, weight_kg: f64 },
-    /// A ceiling: a closed outline at the placement's z (its underside), `thickness`
-    /// up from there.
-    Ceiling { outline: Vec<P2>, thickness: f64, show_in_plan: bool },
+    /// A ceiling or roof: a closed outline at the placement's z (its underside),
+    /// `thickness` up from there, level or pitched by `slope`.
+    Ceiling {
+        outline: Vec<P2>,
+        thickness: f64,
+        show_in_plan: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slope: Option<Slope>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dormers: Vec<Dormer>,
+    },
+    /// A beam of the building (joist, rafter, girder) along local +x from the placement,
+    /// which is the middle of its cross-section. Things hang on it like on a truss.
+    Beam {
+        length: f64,
+        /// Size of the cross-section across (local y) and up (local z), mm.
+        width: f64,
+        height: f64,
+        /// Where clamps sit, `[across, up]` from the axis, mm; `None` = the middle of the
+        /// underside.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hang: Option<P2>,
+        /// Allowed payload, kg; `None` = unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_load: Option<f64>,
+    },
+    /// A straight stair. Origin: the middle of the first riser on the lower floor; it
+    /// climbs along local +y.
+    Stair {
+        width: f64,
+        /// Floor to floor, mm.
+        rise: f64,
+        /// Risers; the last one reaches the upper floor.
+        steps: u32,
+        /// Depth of a tread, mm.
+        going: f64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        landings: Vec<Landing>,
+        rail_left: bool,
+        rail_right: bool,
+        /// Solid down to the floor instead of open treads.
+        solid: bool,
+    },
+    /// A railing along a polyline, standing on the placement's z.
+    Railing { path: Vec<P2>, height: f64, infill: Infill },
     /// A plain group: holds children, draws nothing (MVR group objects).
     Group {},
     /// Imported 3D geometry (glTF/GLB, OBJ, 3DS, or MVR scene objects): mesh files
@@ -669,6 +764,9 @@ impl ObjectKind {
             ObjectKind::Support { .. } => "support",
             ObjectKind::Hoist { .. } => "hoist",
             ObjectKind::Ceiling { .. } => "ceiling",
+            ObjectKind::Beam { .. } => "beam",
+            ObjectKind::Stair { .. } => "stair",
+            ObjectKind::Railing { .. } => "railing",
             ObjectKind::Group { .. } => "group",
             ObjectKind::Model { .. } => "model",
             ObjectKind::Underlay { .. } => "underlay",
@@ -677,7 +775,7 @@ impl ObjectKind {
     }
 
     /// Every type name, for docs and filters.
-    pub const TYPE_NAMES: [&'static str; 20] = [
+    pub const TYPE_NAMES: [&'static str; 23] = [
         "floor",
         "wall",
         "truss",
@@ -694,6 +792,9 @@ impl ObjectKind {
         "support",
         "hoist",
         "ceiling",
+        "beam",
+        "stair",
+        "railing",
         "group",
         "model",
         "underlay",

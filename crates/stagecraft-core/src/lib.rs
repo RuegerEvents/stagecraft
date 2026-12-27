@@ -20,9 +20,11 @@ pub mod mvr;
 pub mod patch;
 pub mod power;
 pub mod props;
+pub mod roof;
 pub mod share;
 pub mod sheet;
 pub mod sketch;
+pub mod stair;
 pub mod units;
 pub mod wall;
 

@@ -3,6 +3,7 @@
 use crate::fonts::text_width;
 use crate::prim::{HAlign, P2, Pen, Prim, Rgb, VAlign};
 use glam::DVec3;
+use stagecraft_core::mounts;
 use stagecraft_core::{Document, Id, ObjectKind, geom, load::Index, units::Language};
 use std::collections::BTreeSet;
 
@@ -86,7 +87,7 @@ pub fn annotations(doc: &Document, ids: &[Id], frame: [P2; 2], map: impl Fn(P2) 
         if o.style.hidden {
             continue;
         }
-        let linear = matches!(o.kind, ObjectKind::Truss { .. } | ObjectKind::Batten { .. });
+        let linear = mounts::rail(&o.kind).is_some();
         let host = linear
             || matches!(
                 o.kind,
@@ -102,11 +103,11 @@ pub fn annotations(doc: &Document, ids: &[Id], frame: [P2; 2], map: impl Fn(P2) 
         let Some(world) = geom::world(doc, *id) else { continue };
         let branch = index.load(*id);
         let mut at = world.translation;
-        if let ObjectKind::Truss { length, .. } = o.kind {
-            at = world.transform_point3(DVec3::X * length / 2.);
+        if let Some(r) = mounts::rail(&o.kind) {
+            at = world.transform_point3(DVec3::X * (r.min + r.max) / 2.);
         }
         let anchor = map([at.x, at.y]);
-        let issue = stagecraft_core::mounts::warning(doc, *id).is_some();
+        let issue = mounts::warning(doc, *id).is_some();
         let mut text = if host {
             let own = kg(branch.own_kg, usize::from(stagecraft_core::load::own_weight(o).is_none()));
             let own_label = if de { "Eigen" } else { "Own" };
@@ -125,7 +126,7 @@ pub fn annotations(doc: &Document, ids: &[Id], frame: [P2; 2], map: impl Fn(P2) 
         };
         let mut point = anchor;
         if let Some(parent) = o.parent.filter(|p| shown.contains(p))
-            && matches!(doc.objects[&parent].kind, ObjectKind::Truss { .. } | ObjectKind::Batten { .. })
+            && mounts::rail(&doc.objects[&parent].kind).is_some()
         {
             let station = index.station(*id);
             text.push_str(&format!(" @ {:.2} m", station[0] * 0.001));

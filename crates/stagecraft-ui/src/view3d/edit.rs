@@ -115,11 +115,7 @@ fn placement(s: &Studio, item: &Item, pos: egui::Pos2) -> Option<Command> {
         }
         if let Item::Fixture(key) = item {
             let mount = match o.kind {
-                ObjectKind::Truss { length, .. } => Some((
-                    [local.x.clamp(0., length), 0., -stagecraft_geom::kinds::truss::profile_of(o).height / 2.],
-                    0.,
-                )),
-                ObjectKind::Batten { .. } => Some(([local.x, 0., -crate::tools::PIPE_HANG], 0.)),
+                _ if let Some(r) = stagecraft_core::mounts::rail(&o.kind) => Some((r.at(local.x), 0.)),
                 ObjectKind::Support { .. } => Some(([0., 0., stagecraft_geom::kinds::stage::support_top(o)], 180.)),
                 _ => props::spec(o).and_then(|(p, [w, _, h])| match p.key {
                     "tbar" => Some(([local.x.clamp(-w / 2., w / 2.), 0., h - 19.], 0.)),

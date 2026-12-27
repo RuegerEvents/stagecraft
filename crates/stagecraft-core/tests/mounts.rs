@@ -115,3 +115,34 @@ fn duplicate_stays_on_rail_but_paste_without_host_is_marked() {
     e.execute("mount.rehang", json!({"id":p,"parent":t,"along":900})).unwrap();
     assert_eq!(mounts::warning(e.doc(), p), None);
 }
+
+#[test]
+fn a_beam_carries_fixtures_like_a_truss() {
+    let mut e = Engine::new();
+    // Rises 30° from left to right, clamps on a bracket 250 mm to the left of the axis.
+    let b = add(
+        &mut e,
+        "beam.create",
+        json!({"start":[0,0,5000],"end":[8660.254,0,10000],"width":240,"height":360,"hang":[250,50],"max_load":30}),
+    );
+    let f = add(&mut e, "fixture.create", json!({"position":[4000,-900,6000],"weight_kg":12}));
+    assert!(mounts::compatible(e.doc(), f, b));
+    e.execute("mount.rehang", json!({"id":f,"parent":b,"along":5000})).unwrap();
+    assert_eq!(local(&e, f), [5000., 250., 50.]);
+    assert_eq!(mounts::warning(e.doc(), f), None);
+    assert!(e.execute("mount.rehang", json!({"id":f,"parent":b,"along":10001})).is_err());
+    // It slides along the beam only, and follows its changes.
+    e.execute("object.set_placement", json!({"id":f,"position":[99000,0,0]})).unwrap();
+    assert!((local(&e, f)[0] - 10000.).abs() < 0.01);
+    e.execute("beam.update", json!({"id":b,"length":6000,"hang_below":true})).unwrap();
+    assert_eq!(local(&e, f), [6000., 0., -180.]);
+    // The beam itself belongs to the building; what hangs on it counts, against its limit.
+    let r = e.execute("load.report", json!({})).unwrap();
+    assert_eq!((r["beams"][0]["own_kg"].as_f64(), r["beams"][0]["attached_kg"].as_f64()), (Some(0.), Some(12.)));
+    assert_eq!((r["beams"][0]["over"].as_bool(), r["suspended_kg"].as_f64()), (Some(false), Some(12.)));
+    let g = add(&mut e, "fixture.create", json!({"parent":b,"weight_kg":20}));
+    assert_eq!(local(&e, g)[2], -180.);
+    assert_eq!(e.execute("load.report", json!({})).unwrap()["beams"][0]["over"], true);
+    let a = e.execute("array.create", json!({"model":"generic_10","parent":b,"along":1000}));
+    assert!(a.is_ok() || !a.unwrap_err().to_string().contains("choose a truss"));
+}

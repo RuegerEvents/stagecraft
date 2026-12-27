@@ -84,7 +84,7 @@ fn files_before_format_5_keep_their_look() {
     let older: Document = serde_json::from_value(v).unwrap();
     assert_eq!(older.meta.dimension_format, DimFormat::MSupMm, "no field: the old default");
 
-    // Save and load keeps the unit and writes format 5.
+    // Save and load keeps the unit and writes the current format.
     let mut e = Engine::new();
     run(&mut e, "doc.set_units", json!({ "length_unit": "cm", "precision": 2 }));
     let dir = tempfile::tempdir().unwrap();
@@ -93,7 +93,6 @@ fn files_before_format_5_keep_their_look() {
     let mut back = Engine::new();
     run(&mut back, "doc.open", json!({ "path": path }));
     assert_eq!(back.doc().format, FORMAT_VERSION);
-    assert_eq!(FORMAT_VERSION, 5);
     assert_eq!(back.doc().meta.units, e.doc().meta.units);
     assert_eq!(Units::of(&back.doc().meta).with_unit(6155.0), "615.50 cm");
 }

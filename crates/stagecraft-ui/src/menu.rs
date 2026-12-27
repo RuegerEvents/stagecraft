@@ -191,7 +191,9 @@ pub fn bar(s: &Studio) -> MenuBar {
     insert.push(Node::Separator);
     insert.extend([Tool::Batten, Tool::Curtain, Tool::Proscenium, Tool::Wings].map(|tool| tool_item(s, tool)));
     insert.push(Node::Separator);
-    insert.extend([Tool::Platform, Tool::Support, Tool::Hoist, Tool::Ceiling].map(|tool| tool_item(s, tool)));
+    insert.extend([Tool::Platform, Tool::Support, Tool::Hoist].map(|tool| tool_item(s, tool)));
+    insert.push(Node::Separator);
+    insert.extend([Tool::Ceiling, Tool::Beam, Tool::Stair, Tool::Railing].map(|tool| tool_item(s, tool)));
     let insert = Menu::new(t("menu.insert"), insert);
 
     let window = Menu::new(

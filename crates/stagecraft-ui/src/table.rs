@@ -117,6 +117,7 @@ pub fn columns(kind: Option<&str>) -> Vec<Col> {
     match kind {
         Some("fixture") => vec![Name, Fid, Cid, FixtureType, Mode, Footprint, Address, Conflict, Weight, Layer, Tags],
         Some("truss") => vec![Name, Profile, Length, Load, Layer, Tags],
+        Some("beam") => vec![Name, Length, Load, MaxLoad, Layer, Tags],
         Some("batten") => vec![Number, Name, PosY, Trim, Length, Load, MaxLoad, Tags],
         Some("wall") => vec![Name, Height, Thickness, Layer, Tags],
         Some("floor") => vec![Name, Thickness, Layer, Tags],
@@ -215,15 +216,23 @@ pub fn cell_text(doc: &Document, o: &Object, col: Col) -> String {
             stagecraft_core::patch::conflicts(doc).remove(&o.id).map(|p| problem_text(doc, &p)).unwrap_or_default()
         }
         (Col::Profile, ObjectKind::Truss { profile, .. }) => profile.clone(),
-        (Col::Length, ObjectKind::Truss { length, .. } | ObjectKind::Batten { length, .. }) => len(*length),
+        (
+            Col::Length,
+            ObjectKind::Truss { length, .. } | ObjectKind::Batten { length, .. } | ObjectKind::Beam { length, .. },
+        ) => len(*length),
         (Col::Number, ObjectKind::Batten { number, .. }) => number.to_string(),
         (Col::PosY, ObjectKind::Batten { .. }) => len(o.placement.position[1]),
         (Col::Trim, ObjectKind::Batten { .. }) => len(o.placement.position[2]),
         (Col::MaxLoad, ObjectKind::Batten { max_load, .. }) => fmt_number(*max_load),
+        (Col::MaxLoad, ObjectKind::Beam { max_load, .. }) => max_load.map(fmt_number).unwrap_or_default(),
         (Col::Weight, ObjectKind::Fixture { weight_kg, .. }) => weight_kg.map(fmt_number).unwrap_or_default(),
         (Col::Load, _) => {
             let l = stagecraft_core::load::load_of(doc, o.id);
-            let over = matches!(o.kind, ObjectKind::Batten { max_load, .. } if l.attached_kg > max_load);
+            let over = matches!(
+                o.kind,
+                ObjectKind::Batten { max_load, .. } | ObjectKind::Beam { max_load: Some(max_load), .. }
+                    if l.attached_kg > max_load
+            );
             let unknown = if l.unknown > 0 { "+?" } else { "" };
             format!("{:.1}{unknown}{}", l.attached_kg, if over { " !" } else { "" })
         }
@@ -279,15 +288,15 @@ pub fn edit_steps(doc: &Document, o: &Object, col: Col, text: &str) -> Result<Ve
         }
         Col::Footprint | Col::Conflict => return Err(t("table.read_only").to_owned()),
         Col::Profile => step("truss.update", json!({ "id": id, "profile": text })),
-        Col::Length if o.kind.type_name() == "batten" => step("batten.update", json!({ "id": id, "length": mm()? })),
-        Col::Length => step("truss.update", json!({ "id": id, "length": mm()? })),
+        // truss.update, batten.update, beam.update
+        Col::Length => step(&format!("{}.update", o.kind.type_name()), json!({ "id": id, "length": mm()? })),
         Col::Number => {
             let n: u32 = text.parse().map_err(|_| tf("status.bad_number", &[("text", &text)]))?;
             step("batten.update", json!({ "id": id, "number": n }))
         }
         Col::PosY => step("batten.update", json!({ "id": id, "y": mm()? })),
         Col::Trim => step("batten.update", json!({ "id": id, "trim": mm()? })),
-        Col::MaxLoad => step("batten.update", json!({ "id": id, "max_load": kg()? })),
+        Col::MaxLoad => step(&format!("{}.update", o.kind.type_name()), json!({ "id": id, "max_load": kg()? })),
         Col::Load => return Err(t("table.read_only").to_owned()),
         Col::Weight => {
             let w = if text.is_empty() { 0.0 } else { kg()? };
@@ -324,8 +333,9 @@ pub fn edit_steps(doc: &Document, o: &Object, col: Col, text: &str) -> Result<Ve
             matches!(o.kind, ObjectKind::Fixture { .. })
         }
         Col::Profile => matches!(o.kind, ObjectKind::Truss { .. }),
-        Col::Length => matches!(o.kind, ObjectKind::Truss { .. } | ObjectKind::Batten { .. }),
-        Col::Number | Col::PosY | Col::Trim | Col::MaxLoad => matches!(o.kind, ObjectKind::Batten { .. }),
+        Col::Length => stagecraft_core::mounts::rail(&o.kind).is_some(),
+        Col::MaxLoad => matches!(o.kind, ObjectKind::Batten { .. } | ObjectKind::Beam { .. }),
+        Col::Number | Col::PosY | Col::Trim => matches!(o.kind, ObjectKind::Batten { .. }),
         Col::Weight => matches!(o.kind, ObjectKind::Fixture { .. }),
         Col::Height => matches!(o.kind, ObjectKind::Wall { .. }),
         Col::Seats => matches!(o.kind, ObjectKind::SeatRow { .. }),
@@ -630,6 +640,7 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
             (Some("fixture"), "type.fixture.plural"),
             (Some("truss"), "type.truss.plural"),
             (Some("batten"), "table.fly_bars"),
+            (Some("beam"), "type.beam.plural"),
             (Some("wall"), "type.wall.plural"),
             (Some("floor"), "type.floor.plural"),
             (Some("seat_row"), "type.seat_row.plural"),

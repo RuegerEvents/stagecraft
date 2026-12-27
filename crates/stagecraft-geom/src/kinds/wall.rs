@@ -5,15 +5,16 @@ use stagecraft_core::model::P2;
 use stagecraft_core::{Object, ObjectKind};
 
 use stagecraft_core::model::{DoorHinge, DoorSwing, Opening};
-use stagecraft_core::wall::{self, Placed, Stretch};
+use stagecraft_core::wall::{self, Placed, Stretch, Top};
 
 use super::to_plan_2d;
 use crate::math::{add, dist, normalize, offset_polyline, perp, scale, sub};
 use crate::{FillClass, LineClass, Lod, MaterialClass, Mesh, PlanPrim, PlanStyle};
 
 pub fn plan(w: &DAffine3, obj: &Object, style: &PlanStyle) -> Vec<PlanPrim> {
-    let ObjectKind::Wall { path, thickness, height, openings } = &obj.kind else { return Vec::new() };
-    let placed: Vec<Placed> = wall::place(path, *height, *thickness, openings).into_iter().flatten().collect();
+    let ObjectKind::Wall { path, thickness, height, openings, top } = &obj.kind else { return Vec::new() };
+    let placed: Vec<Placed> =
+        wall::place(path, Top::new(*height, top), *thickness, openings).into_iter().flatten().collect();
     if placed.is_empty() {
         return plain_plan(w, path, *thickness, style);
     }
@@ -185,12 +186,12 @@ fn plain_plan(w: &DAffine3, path: &[P2], thickness: f64, style: &PlanStyle) -> V
     out
 }
 
-/// The band extruded from local z 0 up by the height, with mitred corners. A path
+/// The band extruded from local z 0 up to the top edge, with mitred corners. A path
 /// whose last point meets its first closes into a ring, mitred at the join too.
 /// Openings are cut through it: each stretch is split at their jambs into strips,
 /// and the faces share their corners exactly, so the mesh stays watertight.
 pub fn mesh(obj: &Object, _lod: Lod) -> Mesh {
-    let ObjectKind::Wall { path, height, thickness, openings } = &obj.kind else { return Mesh::empty() };
+    let ObjectKind::Wall { path, height, thickness, openings, top } = &obj.kind else { return Mesh::empty() };
     let mut m = Mesh::empty();
     m.set_material(MaterialClass::Wall);
     let (pts, closed) = wall::centre_line(path);
@@ -203,27 +204,41 @@ pub fn mesh(obj: &Object, _lod: Lod) -> Mesh {
         (offset_polyline(&pts, thickness / 2.0), offset_polyline(&pts, -thickness / 2.0))
     };
     let st = wall::stretches(&pts, closed, *thickness);
-    let placed: Vec<Placed> = wall::place(path, *height, *thickness, openings).into_iter().flatten().collect();
+    let placed: Vec<Placed> =
+        wall::place(path, Top::new(*height, top), *thickness, openings).into_iter().flatten().collect();
     let n = pts.len();
     let at = |p: P2, z: f64| DVec3::new(p[0], p[1], z);
-    let h = *height;
+    let edge = Top::new(*height, top);
+    let total: f64 = st.iter().map(|s| s.length).sum();
+    // Heights of the top edge on both sides of a distance; a ring runs on past its start.
+    let limits = |x: f64| -> (f64, f64) {
+        let (first, last) = (x < 1e-6, x > total - 1e-6);
+        match (closed, first, last) {
+            (true, true, _) | (true, _, true) => (edge.before(total), edge.after(0.0)),
+            (false, true, _) => (edge.after(0.0), edge.after(0.0)),
+            (false, _, true) => (edge.before(total), edge.before(total)),
+            _ => (edge.before(x), edge.after(x)),
+        }
+    };
     for (i, s) in st.iter().enumerate() {
         let j = (i + 1) % n;
         let d = normalize(sub(s.to, s.from));
         let nl = perp(d);
-        let mut holes: Vec<&Placed> = placed.iter().filter(|p| p.stretch == i).collect();
-        holes.sort_by(|x, y| x.a.total_cmp(&y.a));
-        // Breakpoints along the stretch and what lies between them.
-        let mut xs = vec![0.0];
-        let mut strips: Vec<Option<(f64, f64)>> = Vec::new();
-        for p in &holes {
-            strips.push(None);
-            xs.push(p.a);
-            strips.push(Some((p.sill, p.top)));
-            xs.push(p.b);
-        }
-        strips.push(None);
-        xs.push(s.length);
+        let holes: Vec<&Placed> = placed.iter().filter(|p| p.stretch == i).collect();
+        // Breakpoints along the stretch (jambs, bends and steps of the top edge) and the
+        // hole each strip between them lies in.
+        let mut xs = vec![0.0, s.length];
+        xs.extend(holes.iter().flat_map(|p| [p.a, p.b]));
+        xs.extend(edge.breaks().map(|b| b - s.start).filter(|x| *x > 1e-6 && *x < s.length - 1e-6));
+        xs.sort_by(f64::total_cmp);
+        xs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let strips: Vec<Option<&Placed>> = xs
+            .windows(2)
+            .map(|w| {
+                let mid = (w[0] + w[1]) / 2.0;
+                holes.iter().find(|p| mid > p.a && mid < p.b).copied()
+            })
+            .collect();
         let side = |k: usize, sign: f64| -> P2 {
             if k == 0 {
                 if sign > 0.0 { left[i] } else { right[i] }
@@ -233,12 +248,13 @@ pub fn mesh(obj: &Object, _lod: Lod) -> Mesh {
                 add(add(s.from, scale(d, xs[k])), scale(nl, sign * thickness / 2.0))
             }
         };
-        // Heights where faces meet at breakpoint k: the base, the top and the edges of
-        // the holes on either side.
+        let tops: Vec<(f64, f64)> = xs.iter().map(|x| limits(s.start + x)).collect();
+        // Heights where faces meet at breakpoint k: the base, the top edge and the edges
+        // of the holes on either side.
         let levels = |k: usize, lo: f64, hi: f64| -> Vec<f64> {
-            let mut v = vec![0.0, h];
-            for strip in [k.checked_sub(1).and_then(|q| strips.get(q)), strips.get(k)].into_iter().flatten().flatten() {
-                v.extend([strip.0, strip.1]);
+            let mut v = vec![0.0, tops[k].0, tops[k].1];
+            for p in [k.checked_sub(1).and_then(|q| strips.get(q)), strips.get(k)].into_iter().flatten().flatten() {
+                v.extend([p.sill, p.top]);
             }
             v.retain(|z| *z >= lo - 1e-9 && *z <= hi + 1e-9);
             v.sort_by(f64::total_cmp);
@@ -247,51 +263,62 @@ pub fn mesh(obj: &Object, _lod: Lod) -> Mesh {
         };
         let left_n = DVec3::new(nl[0], nl[1], 0.0);
         let along = DVec3::new(d[0], d[1], 0.0);
+        let across = |m: &mut Mesh, k: usize, lo: f64, hi: f64, facing: DVec3| {
+            let (l, r) = (side(k, 1.0), side(k, -1.0));
+            oriented_quad(m, [at(l, lo), at(r, lo), at(r, hi), at(l, hi)], facing);
+        };
         for (k, strip) in strips.iter().enumerate() {
             let (k0, k1) = (k, k + 1);
-            let bands: Vec<(f64, f64)> = match strip {
-                None => vec![(0.0, h)],
-                Some((sill, top)) => {
+            // The top edge over this strip, and the bands of wall from a level to it or to
+            // the sill: (bottom, top at the start, top at the end).
+            let (h0, h1) = (tops[k0].1, tops[k1].0);
+            let bands: Vec<(f64, f64, f64)> = match strip {
+                None => vec![(0.0, h0, h1)],
+                Some(p) => {
                     let mut b = Vec::new();
-                    if *sill > 1e-6 {
-                        b.push((0.0, *sill));
+                    if p.sill > 1e-6 {
+                        b.push((0.0, p.sill, p.sill));
                     }
-                    if *top < h - 1e-6 {
-                        b.push((*top, h));
+                    if p.top < h0.max(h1) - 1e-6 {
+                        b.push((p.top, h0, h1));
                     }
                     b
                 }
             };
-            for (lo, hi) in bands {
+            let (l0, l1, r0, r1) = (side(k0, 1.0), side(k1, 1.0), side(k0, -1.0), side(k1, -1.0));
+            for (lo, hi0, hi1) in bands {
                 for sign in [1.0, -1.0] {
-                    let c0: Vec<DVec3> = levels(k0, lo, hi).into_iter().map(|z| at(side(k0, sign), z)).collect();
-                    let c1: Vec<DVec3> = levels(k1, lo, hi).into_iter().map(|z| at(side(k1, sign), z)).collect();
+                    let c0: Vec<DVec3> = levels(k0, lo, hi0).into_iter().map(|z| at(side(k0, sign), z)).collect();
+                    let c1: Vec<DVec3> = levels(k1, lo, hi1).into_iter().map(|z| at(side(k1, sign), z)).collect();
                     zip(&mut m, &c0, &c1, left_n * sign);
                 }
-                if (hi - h).abs() < 1e-9 {
-                    let (l0, l1, r0, r1) = (side(k0, 1.0), side(k1, 1.0), side(k0, -1.0), side(k1, -1.0));
-                    oriented_quad(&mut m, [at(r0, h), at(r1, h), at(l1, h), at(l0, h)], DVec3::Z);
-                } else {
-                    let (l0, l1, r0, r1) = (side(k0, 1.0), side(k1, 1.0), side(k0, -1.0), side(k1, -1.0));
-                    oriented_quad(&mut m, [at(r0, hi), at(r1, hi), at(l1, hi), at(l0, hi)], DVec3::Z);
-                }
-                let (l0, l1, r0, r1) = (side(k0, 1.0), side(k1, 1.0), side(k0, -1.0), side(k1, -1.0));
+                oriented_quad(&mut m, [at(r0, hi0), at(r1, hi1), at(l1, hi1), at(l0, hi0)], DVec3::Z);
                 oriented_quad(&mut m, [at(r0, lo), at(l0, lo), at(l1, lo), at(r1, lo)], -DVec3::Z);
             }
             // Jambs: the faces across the wall at the sides of a hole.
-            if let Some((sill, top)) = strip {
-                for (k, facing) in [(k0, along), (k1, -along)] {
-                    let (l, r) = (side(k, 1.0), side(k, -1.0));
-                    oriented_quad(&mut m, [at(l, *sill), at(r, *sill), at(r, *top), at(l, *top)], facing);
+            if let Some(p) = strip {
+                let same = |o: Option<&Option<&Placed>>| o.copied().flatten().is_some_and(|q| q.index == p.index);
+                if !same(k.checked_sub(1).and_then(|q| strips.get(q))) {
+                    across(&mut m, k0, p.sill, p.top, along);
                 }
+                if !same(strips.get(k + 1)) {
+                    across(&mut m, k1, p.sill, p.top, -along);
+                }
+            }
+            // A step in the top edge where this strip starts.
+            let (before, after) = tops[k0];
+            if (before - after).abs() > 1e-6 {
+                let facing = if before > after { along } else { -along };
+                across(&mut m, k0, before.min(after), before.max(after), facing);
             }
         }
     }
     if !closed {
+        let (h0, h1) = (edge.after(0.0), edge.before(total));
         let (l, r) = (left[0], right[0]);
-        m.quad(at(l, 0.0), at(r, 0.0), at(r, h), at(l, h));
+        m.quad(at(l, 0.0), at(r, 0.0), at(r, h0), at(l, h0));
         let (l, r) = (left[n - 1], right[n - 1]);
-        m.quad(at(r, 0.0), at(l, 0.0), at(l, h), at(r, h));
+        m.quad(at(r, 0.0), at(l, 0.0), at(l, h1), at(r, h1));
     }
     // Doors: closed leaves in the middle of the wall (the plan draws them open), each
     // its own closed box with a small gap to the jambs and to the other leaf; grey, so a
@@ -389,7 +416,7 @@ mod tests {
             tags: Vec::new(),
             parent: None,
             placement: Default::default(),
-            kind: ObjectKind::Wall { path: ring, height: 3000.0, thickness: 200.0, openings: vec![] },
+            kind: ObjectKind::Wall { path: ring, height: 3000.0, thickness: 200.0, openings: vec![], top: vec![] },
             style: Default::default(),
             attrs: Default::default(),
             sketch: None,
@@ -416,7 +443,7 @@ mod tests {
             tags: Vec::new(),
             parent: None,
             placement: Default::default(),
-            kind: ObjectKind::Wall { path, height: 3000.0, thickness: 200.0, openings },
+            kind: ObjectKind::Wall { path, height: 3000.0, thickness: 200.0, openings, top: vec![] },
             style: Default::default(),
             attrs: Default::default(),
             sketch: None,
@@ -463,5 +490,30 @@ mod tests {
             .filter(|p| matches!(p, PlanPrim::Polygon { fill: FillClass::Wall, .. }))
             .count();
         assert_eq!(bands, 2);
+    }
+
+    #[test]
+    fn a_gable_a_step_and_a_ring_with_a_sloped_top_stay_watertight() {
+        let with_top = |mut o: Object, points: &[P2]| {
+            let ObjectKind::Wall { top, height, .. } = &mut o.kind else { unreachable!() };
+            *top = points.to_vec();
+            *height = points.iter().map(|p| p[1]).fold(0.0, f64::max);
+            o
+        };
+        let line = vec![[0.0, 0.0], [8000.0, 0.0]];
+        let gable = [[0.0, 3000.0], [4000.0, 6000.0], [8000.0, 3000.0]];
+        let m = mesh(&with_top(wall(line.clone(), vec![]), &gable), Lod::Full);
+        assert!(m.is_watertight());
+        assert!((m.volume() - 200.0 * 8000.0 * 4500.0).abs() < 1e4, "{}", m.volume());
+        // A window across the ridge line, a door under the slope and a step.
+        let cuts = vec![hole(4000.0, 1000.0, 1000.0, 1500.0, false), hole(1500.0, 900.0, 2100.0, 0.0, true)];
+        let step = [[0.0, 3000.0], [4000.0, 6000.0], [6000.0, 4500.0], [6000.0, 5500.0], [8000.0, 5000.0]];
+        assert!(mesh(&with_top(wall(line, cuts), &step), Lod::Full).is_watertight());
+        // Around corners, with a step on a corner and one where the ring closes.
+        let ring = vec![[0.0, 0.0], [4000.0, 0.0], [4000.0, 3000.0], [0.0, 3000.0], [0.0, 0.0]];
+        let top = [[0.0, 3000.0], [4000.0, 5000.0], [4000.0, 4000.0], [14000.0, 3500.0]];
+        let m = mesh(&with_top(wall(ring, vec![]), &top), Lod::Full);
+        assert!(m.is_watertight());
+        assert!(m.volume() > 0.0);
     }
 }

@@ -917,9 +917,8 @@ fn row_text(s: &Studio, row: &Row) -> (&'static str, String, String, String) {
             let icon = match kind {
                 "truss" | "truss_node" => "truss",
                 "truss_run" => "run",
-                "fixture" | "batten" | "curtain" | "platform" | "support" | "hoist" | "ceiling" | "floor" | "wall" => {
-                    crate::icons::names().find(|n| *n == kind).unwrap_or("box")
-                }
+                "fixture" | "batten" | "curtain" | "platform" | "support" | "hoist" | "ceiling" | "floor" | "wall"
+                | "beam" | "stair" | "railing" => crate::icons::names().find(|n| *n == kind).unwrap_or("box"),
                 "proscenium" => "portal",
                 "wing_set" | "masking" => "wings",
                 "underlay" => "image",

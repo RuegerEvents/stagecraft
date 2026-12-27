@@ -43,7 +43,8 @@ Settled in the spec round of 2026-11-17. Changes to anything here go through the
 |---|---|
 | Floor area | polygon outline, thickness, finish. ("Bodengänge" in the brief = floor areas) |
 | Wall | polyline path, height, thickness |
-| Ceiling | polygon at a height, optional |
+| Ceiling | polygon at a height, optional; pitched as a roof slope, with gabled dormers |
+| Building parts | beams things hang on, straight stairs with landings, railings, walls with a sloped or stepped top |
 | Proscenium (portal) | opening width/height, depth, frame width |
 | Main curtain | split, red, fold mesh, state open / closed / gathered (tab, Greek/Italian) |
 | Legs + borders | as a "wing set" generated in one go per wing depth |

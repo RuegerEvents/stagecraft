@@ -11,7 +11,7 @@ chevron-down, chevron-right, box; for the command palette's groups and rows file
 `stage/`: StageCraft's own icons for the stage tools, drawn for this project in Lucide's
 style: 24 × 24 view box, `stroke="currentColor"`, `stroke-width="2"`, round caps and joins,
 no fills. floor, wall, dimension, truss, run, fixture, batten, curtain, portal, wings,
-platform, support, hoist, ceiling, door, and the sketch constraints c-horizontal, c-vertical,
+platform, support, hoist, ceiling, beam, stair, railing, door, and the sketch constraints c-horizontal, c-vertical,
 c-parallel, c-perpendicular, c-equal, c-symmetric. Same licence as StageCraft.
 
 `src/icons.rs` embeds both, rasterises them with resvg at the drawn size and tints them.

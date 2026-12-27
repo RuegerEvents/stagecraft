@@ -42,7 +42,17 @@ pub fn kind(s: &Studio) -> Option<Kind> {
     let g = &s.ui.gesture;
     let n = g.points.len();
     match s.ui.tool {
-        Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Run | Tool::Truss | Tool::Curtain | Tool::Move if n >= 1 => {
+        Tool::Wall
+        | Tool::Floor
+        | Tool::Ceiling
+        | Tool::Run
+        | Tool::Railing
+        | Tool::Truss
+        | Tool::Beam
+        | Tool::Curtain
+        | Tool::Move
+            if n >= 1 =>
+        {
             Some(Kind::LengthAngle)
         }
         Tool::Rotate if n >= 1 => Some(Kind::Angle),
@@ -125,7 +135,7 @@ pub fn segment(s: &Studio) -> Option<(P2, P2)> {
         }
         (_, Kind::LengthAngle) => {
             let from = match s.ui.tool {
-                Tool::Truss | Tool::Curtain | Tool::Move => g.points[0],
+                Tool::Truss | Tool::Beam | Tool::Curtain | Tool::Move => g.points[0],
                 _ => *g.points.last()?,
             };
             Some((from, constrained(from, cursor, g.dim.as_ref(), prev_dir(&g.points))))

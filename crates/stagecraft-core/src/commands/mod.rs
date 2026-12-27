@@ -5,6 +5,7 @@
 
 mod annotate;
 mod array;
+mod building;
 mod clipboard;
 pub(crate) mod create;
 mod doc;
@@ -46,6 +47,7 @@ pub(crate) fn register(r: &mut Registry) {
     clipboard::register(r);
     create::register(r);
     opening::register(r);
+    building::register(r);
     fixture::register(r);
     share::register(r);
     stage::register(r);

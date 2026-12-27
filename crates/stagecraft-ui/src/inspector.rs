@@ -530,8 +530,8 @@ fn kind_fields(ui: &mut Ui, s: &mut Studio, ty: &str, objs: &[&Object], sel: &[I
 }
 
 /// Arguments of [`num`] fields that are not lengths.
-const NOT_LENGTHS: [&str; 8] =
-    ["number", "fullness", "max_load", "kg_per_m", "weight_kg", "capacity_kg", "count", "power_w"];
+const NOT_LENGTHS: [&str; 9] =
+    ["number", "fullness", "max_load", "kg_per_m", "weight_kg", "capacity_kg", "count", "steps", "power_w"];
 
 /// A number field over the selection: shown when all agree, applied to all.
 #[allow(clippy::too_many_arguments)]
@@ -1037,8 +1037,118 @@ pub(crate) fn stage_fields(ui: &mut Ui, s: &mut Studio, ty: &str, objs: &[&Objec
                 "weight_kg",
             );
         }
+        "beam" => {
+            let c = "beam.update";
+            num(
+                ui,
+                s,
+                objs,
+                sel,
+                "inspector.length",
+                "be_l",
+                f!(ObjectKind::Beam { length, .. } => *length),
+                c,
+                "length",
+            );
+            num(ui, s, objs, sel, "inspector.width", "be_w", f!(ObjectKind::Beam { width, .. } => *width), c, "width");
+            num(
+                ui,
+                s,
+                objs,
+                sel,
+                "inspector.height",
+                "be_h",
+                f!(ObjectKind::Beam { height, .. } => *height),
+                c,
+                "height",
+            );
+            num(
+                ui,
+                s,
+                objs,
+                sel,
+                "inspector.max_load",
+                "be_m",
+                f!(ObjectKind::Beam { max_load, .. } => max_load.unwrap_or(0.0)),
+                c,
+                "max_load",
+            );
+        }
+        "stair" => {
+            let c = "stair.update";
+            num(ui, s, objs, sel, "inspector.width", "st_w", f!(ObjectKind::Stair { width, .. } => *width), c, "width");
+            num(ui, s, objs, sel, "inspector.rise", "st_r", f!(ObjectKind::Stair { rise, .. } => *rise), c, "rise");
+            num(
+                ui,
+                s,
+                objs,
+                sel,
+                "inspector.steps",
+                "st_n",
+                f!(ObjectKind::Stair { steps, .. } => f64::from(*steps)),
+                c,
+                "steps",
+            );
+            num(ui, s, objs, sel, "inspector.going", "st_g", f!(ObjectKind::Stair { going, .. } => *going), c, "going");
+            let left = all_bool(&f!(ObjectKind::Stair { rail_left, .. } => *rail_left));
+            flag(ui, s, sel, "inspector.rail_left", left, c, "rail_left");
+            let right = all_bool(&f!(ObjectKind::Stair { rail_right, .. } => *rail_right));
+            flag(ui, s, sel, "inspector.rail_right", right, c, "rail_right");
+            let solid = all_bool(&f!(ObjectKind::Stair { solid, .. } => *solid));
+            flag(ui, s, sel, "inspector.solid", solid, c, "solid");
+        }
+        "railing" => {
+            let c = "railing.update";
+            num(
+                ui,
+                s,
+                objs,
+                sel,
+                "inspector.height",
+                "ra_h",
+                f!(ObjectKind::Railing { height, .. } => *height),
+                c,
+                "height",
+            );
+            let infill = common(objs.iter().map(|o| match &o.kind {
+                ObjectKind::Railing { infill, .. } => json_str(infill),
+                _ => String::new(),
+            }));
+            let options: Vec<(String, String)> =
+                ["balusters", "bars", "none"].map(|k| (k.to_owned(), t(&format!("infill.{k}")).to_owned())).to_vec();
+            choice(ui, s, sel, "inspector.infill", "ra_i", infill, &options, c, "infill");
+        }
         "ceiling" => {
             let c = "ceiling.update";
+            // The pitch: angle and the plan direction it rises in, around its pivot.
+            for (key, salt, angle) in [("inspector.pitch", "ce_a", true), ("inspector.rises_to", "ce_d", false)] {
+                let get = |o: &Object| match &o.kind {
+                    ObjectKind::Ceiling { slope: Some(p), .. } => {
+                        if angle {
+                            p.angle
+                        } else {
+                            p.direction
+                        }
+                    }
+                    _ => 0.0,
+                };
+                let shown = common(objs.iter().map(|o| fmt_number(get(o))));
+                if let Some(v) = field(ui, key, salt, shown)
+                    && let Some(x) = number_or_error(s, v.trim().trim_end_matches('°'))
+                {
+                    let steps = objs.iter().filter_map(|o| {
+                        let ObjectKind::Ceiling { slope, .. } = &o.kind else { return None };
+                        let mut p = json!({
+                            "angle": slope.map_or(0.0, |p| p.angle),
+                            "direction": slope.map_or(90.0, |p| p.direction),
+                            "pivot": slope.map(|p| p.pivot),
+                        });
+                        p[if angle { "angle" } else { "direction" }] = json!(x);
+                        Some(step(c, json!({ "id": o.id, "slope": p })))
+                    });
+                    batch(s, steps.collect());
+                }
+            }
             num(
                 ui,
                 s,
@@ -1168,6 +1278,7 @@ fn load_section(ui: &mut Ui, doc: &stagecraft_core::Document, o: &Object) {
             | ObjectKind::TrussRun { .. }
             | ObjectKind::TrussNode { .. }
             | ObjectKind::Batten { .. }
+            | ObjectKind::Beam { .. }
             | ObjectKind::Hoist { .. }
             | ObjectKind::Support { .. }
     ) || stagecraft_core::array::spec(o).is_some()
@@ -1176,7 +1287,8 @@ fn load_section(ui: &mut Ui, doc: &stagecraft_core::Document, o: &Object) {
         return;
     }
     let rep = stagecraft_core::load::report(doc, &[o.id]);
-    let row = rep.trusses.iter().chain(&rep.runs).chain(&rep.battens).chain(&rep.hoists).next().cloned();
+    let row =
+        rep.trusses.iter().chain(&rep.runs).chain(&rep.battens).chain(&rep.beams).chain(&rep.hoists).next().cloned();
     let (own, attached, total, unknown, limit, over) = match row {
         Some(r) => (r.own_kg, r.attached_kg, r.total_kg, r.unknown_weights, r.limit_kg, r.over),
         None => {

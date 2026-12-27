@@ -131,13 +131,10 @@ fn mount(doc: &Document, id: Id, along: Option<f64>) -> Result<(bool, P3), CmdEr
         }
     };
     match &o.kind {
-        ObjectKind::Truss { profile, length } => {
-            Ok((true, [checked(0., *length)?, 0., -crate::catalog::truss_profile_or_fallback(profile).height / 2.]))
-        }
-        ObjectKind::Batten { length, .. } => Ok((true, [checked(-length / 2., length / 2.)?, 0., -60.])),
+        kind if let Some(r) = crate::mounts::rail(kind) => Ok((true, r.at(checked(r.min, r.max)?))),
         _ => match crate::props::spec(o) {
             Some((p, [_, _, h])) if matches!(p.key, "sub" | "pole") => Ok((false, [0., 0., h])),
-            _ => Err(CmdError::invalid_args("choose a truss, batten, subwoofer or distance pole")),
+            _ => Err(CmdError::invalid_args("choose a truss, batten, beam, subwoofer or distance pole")),
         },
     }
 }

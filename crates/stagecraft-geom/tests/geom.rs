@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use stagecraft_core::{Engine, Id};
-use stagecraft_geom::pick::{BoxMode, in_box, object_bounds, pick, truss_at};
+use stagecraft_geom::pick::{BoxMode, in_box, object_bounds, pick, rail_at};
 use stagecraft_geom::snap::{Features, SnapKind, SnapSettings, snap};
 use stagecraft_geom::{Bounds, Detail, LineClass, PlanPrim, PlanStyle, plan};
 
@@ -105,12 +105,12 @@ fn box_selection_window_and_crossing() {
 fn truss_hit_reports_distance_along() {
     let mut e = Engine::new();
     let t = id(&run(&mut e, "truss.create", json!({ "start": [1000, 2000, 6000], "end": [5000, 2000, 6000] })));
-    let hit = truss_at(e.doc(), all(&e), [2500.0, 2100.0], 10.0).unwrap();
+    let hit = rail_at(e.doc(), all(&e), [2500.0, 2100.0], 10.0).unwrap();
     assert_eq!(hit.id, t);
     assert!((hit.along - 1500.0).abs() < 1e-9);
     assert!(near(hit.point, [2500.0, 2000.0]));
-    assert_eq!(hit.height, 290.0);
-    assert!(truss_at(e.doc(), all(&e), [2500.0, 2300.0], 10.0).is_none());
+    assert_eq!(hit.rail.at(hit.along), [hit.along, 0.0, -145.0], "under the bottom chord");
+    assert!(rail_at(e.doc(), all(&e), [2500.0, 2300.0], 10.0).is_none());
 }
 
 #[test]
@@ -367,6 +367,23 @@ fn every_stage_mesh_is_closed_at_every_detail_level() {
         run(&mut e, "support.create", json!({})),
         run(&mut e, "hoist.create", json!({})),
         run(&mut e, "ceiling.create", json!({ "outline": [[0, 0], [4000, 0], [4000, 3000], [0, 3000]] })),
+        run(
+            &mut e,
+            "ceiling.create",
+            json!({ "outline": [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], "slope": { "angle": -30, "direction": 20 } }),
+        ),
+        run(&mut e, "beam.create", json!({ "start": [0, 0, 5000], "end": [4000, 1000, 7000] })),
+        run(&mut e, "beam.create", json!({ "start": [0, 0, 0], "end": [0, 0, 3000] })),
+        run(&mut e, "stair.create", json!({ "rise": 3500, "landings": [{ "after": 9, "depth": 1000 }] })),
+        run(&mut e, "stair.create", json!({ "rise": 1000, "solid": true, "rail_left": false })),
+        run(&mut e, "railing.create", json!({ "path": [[0, 0], [5000, 0], [5000, 2000]] })),
+        run(&mut e, "railing.create", json!({ "path": [[0, 0], [700, 700]], "infill": "bars" })),
+        run(&mut e, "railing.create", json!({ "path": [[0, 0], [3000, 0]], "infill": "none", "height": 40 })),
+        run(
+            &mut e,
+            "wall.create",
+            json!({ "path": [[0, 0], [8000, 0]], "top": [[0, 3000], [4000, 6000], [8000, 3000]] }),
+        ),
     ];
     for v in &ids {
         let id = id(v);
@@ -572,4 +589,39 @@ fn the_iron_has_a_hatched_keep_clear_strip_and_wings_can_go_without_borders() {
     let w = run(&mut e, "wingset.create", json!({ "count": 5, "borders": false }));
     assert_eq!(w["legs"].as_array().unwrap().len(), 10);
     assert!(w["borders"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_roof_slope_with_dormers_closes_around_them() {
+    let mut e = Engine::new();
+    // 15 × 8 m, eaves along y = 0, rising 45° upstage.
+    let c = run(
+        &mut e,
+        "ceiling.create",
+        json!({ "outline": [[0, 0], [15000, 0], [15000, 8000], [0, 8000]], "height": 6000, "thickness": 200,
+                "slope": { "angle": 45, "direction": 90 } }),
+    );
+    let c = id(&c);
+    let whole = mesh_of(&e, c, Lod::Full);
+    let (lo, hi) = whole.bounds().unwrap();
+    assert!(lo[2].abs() < 0.01 && (hi[2] - 8200.0).abs() < 0.01, "{lo:?} {hi:?}");
+    assert!((whole.volume() - 15e3 * 8e3 * 200.0).abs() < 1e6);
+    assert_unit_normals(&whole);
+    for x in [2500, 7500] {
+        let d = json!({ "id": c, "near": [x, -300], "width": 4900, "depth": 7300, "height": 2500 });
+        run(&mut e, "ceiling.add_dormer", d);
+    }
+    let m = mesh_of(&e, c, Lod::Full);
+    assert!(m.is_watertight());
+    assert_unit_normals(&m);
+    // Same plan area under roof, plus two gable walls 100 mm thick.
+    let gables = 2.0 * 4900.0 * 2500.0 / 2.0 * 100.0;
+    assert!((m.volume() - whole.volume() - gables).abs() < 1e6, "{}", m.volume() - whole.volume());
+    // In plan: the outline, and valleys and ridge of each dormer.
+    assert_eq!(obj_plan(&e, c).len(), 5);
+    assert!(e.execute("ceiling.add_dormer", json!({ "id": c, "at": 5000, "width": 3000 })).is_err(), "overlap");
+    run(&mut e, "ceiling.remove_dormer", json!({ "id": c, "index": 0 }));
+    run(&mut e, "ceiling.update_dormer", json!({ "id": c, "index": 0, "width": 2000 }));
+    let r = run(&mut e, "ceiling.update", json!({ "id": c, "outline": [[0, 0], [5000, 0], [5000, 8000], [0, 8000]] }));
+    assert_eq!(r["dormers_not_fitting"][0]["index"], 0);
 }

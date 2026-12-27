@@ -277,7 +277,13 @@ fn kind_updates_change_only_their_type() {
     run(&mut e, "floor.update", json!({ "id": f, "thickness": 40 }));
     assert_eq!(
         e.doc().objects[&w].kind,
-        ObjectKind::Wall { path: vec![[0.0, 0.0], [1000.0, 0.0]], height: 2500.0, thickness: 100.0, openings: vec![] }
+        ObjectKind::Wall {
+            path: vec![[0.0, 0.0], [1000.0, 0.0]],
+            height: 2500.0,
+            thickness: 100.0,
+            openings: vec![],
+            top: vec![]
+        }
     );
     assert_eq!(e.doc().objects[&t].kind, ObjectKind::Truss { length: 3000.0, profile: "F44P".into() });
     assert!(matches!(e.doc().objects[&f].kind, ObjectKind::Floor { thickness: 40.0, .. }));
@@ -779,4 +785,28 @@ fn rotate_about_world_axes_keeps_attachment_and_pivot() {
         run(&mut e, "history.undo", json!({}));
         assert!(close(world_pos(&e, top), [0., 0., 1800.]));
     }
+}
+
+#[test]
+fn stairs_railings_and_sloped_walls_are_checked_and_edited() {
+    let mut e = Engine::new();
+    let r = e.execute("stair.create", json!({ "rise": 3650, "landings": [{ "after": 10, "depth": 900 }] })).unwrap();
+    assert_eq!(r["steps"], 21, "175 mm at most");
+    assert_eq!(r["run"].as_f64(), Some(19.0 * 280.0 + 900.0));
+    let id = r["id"].clone();
+    assert!(e.execute("stair.update", json!({ "id": id, "steps": 8 })).is_err(), "the landing would be past the end");
+    let u = e.execute("stair.update", json!({ "id": id, "steps": 8, "landings": [], "solid": true })).unwrap();
+    assert_eq!((u["steps"].as_u64(), u["step_rise"].as_f64()), (Some(8), Some(456.25)));
+    assert!(e.execute("railing.create", json!({ "path": [[0, 0], [0, 0]] })).is_err());
+    let w = e.execute("wall.create", json!({ "path": [[0, 0], [8000, 0]], "top": [[0, 3000], [8000, 6000]] })).unwrap()
+        ["id"]
+        .clone();
+    let height = |e: &mut Engine| e.execute("object.get", json!({ "id": w })).unwrap()["kind"].clone();
+    assert_eq!(height(&mut e)["height"].as_f64(), Some(6000.0));
+    // A door that would cut through the low end of the slope is clipped to it, one above it refused.
+    assert!(e.execute("wall.add_opening", json!({ "id": w, "at": 1000, "sill": 3200 })).is_err());
+    e.execute("wall.add_opening", json!({ "id": w, "at": 1000 })).unwrap();
+    e.execute("wall.update", json!({ "id": w, "height": 2800 })).unwrap();
+    assert!(height(&mut e).get("top").is_none(), "a height makes the top level again");
+    assert!(e.execute("wall.update", json!({ "id": w, "top": [[0, 0]] })).is_err());
 }

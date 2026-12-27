@@ -393,6 +393,14 @@ impl ViewArg {
     fn resolve(self) -> Result<ViewKind, CmdError> {
         let ViewArg::Name(n) = self else {
             let ViewArg::Full(v) = self else { unreachable!() };
+            if let ViewKind::Rendered { fov, shift, .. } = v {
+                if fov.is_some_and(|f| !crate::sheet::FOV_RANGE.contains(&f)) {
+                    return Err(CmdError::invalid_args("fov must be 10–120 degrees"));
+                }
+                if shift.is_some_and(|s| s.iter().any(|v| !(-2.0..=2.0).contains(v))) {
+                    return Err(CmdError::invalid_args("shift must be within -2 to 2 picture heights"));
+                }
+            }
             return Ok(v);
         };
         Ok(match n.as_str() {
@@ -402,7 +410,7 @@ impl ViewArg {
             "left" => ViewKind::Elevation { side: Side::Left },
             "right" => ViewKind::Elevation { side: Side::Right },
             "plan_3d" => ViewKind::PlanFrom3d { cut: None },
-            "rendered" | "3d" => ViewKind::Rendered { eye: None, target: None },
+            "rendered" | "3d" => ViewKind::Rendered { eye: None, target: None, fov: None, shift: None },
             "beauty_shot" => ViewKind::BeautyShot,
             "fixture_list" => ViewKind::FixtureList,
             "section_x" => ViewKind::Section { origin: [0.0; 3], normal: [1.0, 0.0, 0.0] },

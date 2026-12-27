@@ -63,6 +63,9 @@ fn list(ctx: &mut Ctx, a: Args) -> CmdResult {
                 }
                 ObjectKind::Floor { .. }
                 | ObjectKind::Ceiling { .. }
+                | ObjectKind::Beam { .. }
+                | ObjectKind::Stair { .. }
+                | ObjectKind::Railing { .. }
                 | ObjectKind::Wall { .. }
                 | ObjectKind::Note { .. }
                 | ObjectKind::Underlay { .. }

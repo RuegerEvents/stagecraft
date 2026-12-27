@@ -44,6 +44,8 @@ mouse can be done from the command palette, the CLI, a script, or an AI over MCP
 - **Stage objects.** Portals, main curtains (open, closed, gathered), wing sets with legs
   and borders, fly bars with trim heights, platforms with real systems (Bütec,
   Nivoflex), ceilings, seating rows and blocks.
+- **The building around it.** Roof slopes with dormers, walls that follow them, stairs with
+  landings, railings, and beams that fixtures hang on like on truss.
 - **Rigging.** Truss in common profiles that joins into runs with corners, bases,
   hoists, and load sums per truss and per fly bar, fixture weights included.
 - **Fixtures from GDTF.** Import files or search [GDTF Share](https://gdtf-share.com) from

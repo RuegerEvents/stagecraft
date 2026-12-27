@@ -38,7 +38,8 @@ pub fn tool_groups(s: &Studio) -> Vec<(&'static str, Vec<Tool>)> {
     }
     vec![
         ("palette.draw", draw),
-        ("palette.stage", vec![Tool::Proscenium, Tool::Curtain, Tool::Wings, Tool::Platform, Tool::Ceiling]),
+        ("palette.stage", vec![Tool::Proscenium, Tool::Curtain, Tool::Wings, Tool::Platform]),
+        ("palette.building", vec![Tool::Ceiling, Tool::Beam, Tool::Stair, Tool::Railing]),
         ("palette.rigging", vec![Tool::Batten, Tool::Truss, Tool::Run, Tool::Hoist, Tool::Support]),
         ("palette.lighting", vec![Tool::Fixture]),
     ]
@@ -153,6 +154,16 @@ pub fn tool_options(ui: &mut Ui, s: &mut Studio) {
         }
         Tool::Hoist => mm_option(ui, s, "option.height", "hoist_height", o.hoist_height),
         Tool::Ceiling => mm_option(ui, s, "option.underside", "ceiling_height", o.ceiling_height),
+        Tool::Beam => {
+            mm_option(ui, s, "option.width", "beam_width", o.beam_width);
+            mm_option(ui, s, "option.height", "beam_height", o.beam_height);
+            mm_option(ui, s, "option.level", "beam_level", o.beam_level);
+        }
+        Tool::Stair => {
+            mm_option(ui, s, "option.width", "stair_width", o.stair_width);
+            mm_option(ui, s, "option.rise", "stair_rise", o.stair_rise);
+        }
+        Tool::Railing => mm_option(ui, s, "option.height", "railing_height", o.railing_height),
         _ => {}
     }
 }
@@ -212,6 +223,9 @@ fn hint_key(tool: Tool) -> &'static str {
         Tool::Support => "hint.support",
         Tool::Hoist => "hint.hoist",
         Tool::Ceiling => "hint.ceiling",
+        Tool::Beam => "hint.beam",
+        Tool::Stair => "hint.stair",
+        Tool::Railing => "hint.railing",
     }
 }
 

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use stagecraft_core::model::P2;
 use stagecraft_core::{Id, Object, ObjectKind, Placement};
 use stagecraft_geom::math;
-use stagecraft_geom::pick::{BoxMode, in_box, pick, truss_at};
+use stagecraft_geom::pick::{BoxMode, in_box, pick, rail_at};
 use stagecraft_geom::snap::{Features, SnapKind, Snapped, round_to, snap};
 use stagecraft_geom::{Bounds, PlanStyle};
 
@@ -169,7 +169,7 @@ pub fn interact(ui: &mut Ui, resp: &Response, s: &mut Studio, ids: &[Id], style:
         _ => None,
     };
     let p = match (s.ui.tool, s.ui.gesture.points.as_slice()) {
-        (Tool::Truss | Tool::Curtain | Tool::Move, [first, ..]) => {
+        (Tool::Truss | Tool::Beam | Tool::Curtain | Tool::Move, [first, ..]) => {
             crate::hud::constrained(*first, cursor.point, typed.as_ref(), 0.0)
         }
         (_, [.., last]) => {
@@ -180,11 +180,11 @@ pub fn interact(ui: &mut Ui, resp: &Response, s: &mut Studio, ids: &[Id], style:
     let typed_len = typed.as_ref().and_then(|d| d.length_mm());
     match s.ui.tool {
         Tool::Select => unreachable!(),
-        Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Run => {
+        Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Run | Tool::Railing => {
             let pts = &s.ui.gesture.points;
             if pts.len() >= 3 && math::dist(pts[0], p) <= tol {
-                // A run or wall clicked shut closes into a ring.
-                if matches!(s.ui.tool, Tool::Run | Tool::Wall) {
+                // A run, wall or railing clicked shut closes into a ring.
+                if matches!(s.ui.tool, Tool::Run | Tool::Wall | Tool::Railing) {
                     let first = pts[0];
                     s.ui.gesture.points.push(first);
                     s.ui.gesture.segs.push(SegHint { axis_lock: shift, length: None });
@@ -230,15 +230,15 @@ pub fn interact(ui: &mut Ui, resp: &Response, s: &mut Studio, ids: &[Id], style:
                 s.ui.info(t("status.calibrate_type"));
             }
         }
-        Tool::Batten | Tool::Proscenium | Tool::Wings | Tool::Platform | Tool::Support | Tool::Hoist => {
+        Tool::Batten | Tool::Proscenium | Tool::Wings | Tool::Platform | Tool::Support | Tool::Hoist | Tool::Stair => {
             place_stage(s, ids, raw, p, tol);
         }
-        Tool::Truss => {
+        Tool::Truss | Tool::Beam => {
             if s.ui.gesture.points.is_empty() {
                 s.ui.gesture.points.push(p);
             } else {
                 let a = s.ui.gesture.points[0];
-                create_truss(s, a, p);
+                create_line(s, a, p);
             }
         }
         Tool::Fixture => place_fixture(s, ids, raw, cursor, tol),
@@ -537,7 +537,7 @@ fn keyboard(ui: &mut Ui, s: &mut Studio) {
 fn end_drawing(s: &mut Studio) {
     let n = s.ui.gesture.points.len();
     let keeps = match s.ui.tool {
-        Tool::Wall | Tool::Run => n >= 2,
+        Tool::Wall | Tool::Run | Tool::Railing => n >= 2,
         Tool::Floor | Tool::Ceiling => n >= 3,
         _ => false,
     };
@@ -591,7 +591,7 @@ fn enter(s: &mut Studio) {
     }
     let Some(&last) = g.points.last() else { return };
     let from = match s.ui.tool {
-        Tool::Truss | Tool::Curtain | Tool::Move => g.points[0],
+        Tool::Truss | Tool::Beam | Tool::Curtain | Tool::Move => g.points[0],
         _ => last,
     };
     let bad = || {
@@ -614,8 +614,8 @@ fn enter(s: &mut Studio) {
             s.ui.gesture.segs.push(hint);
             s.ui.gesture.points.push(p);
         }
-        Tool::Run | Tool::Ceiling => s.ui.gesture.points.push(p),
-        Tool::Truss => create_truss(s, from, p),
+        Tool::Run | Tool::Ceiling | Tool::Railing => s.ui.gesture.points.push(p),
+        Tool::Truss | Tool::Beam => create_line(s, from, p),
         Tool::Curtain => {
             let ids = crate::canvas::visible_ids(s.engine.doc(), &s.ui);
             let tol = tolerance(&s.ui.camera);
@@ -733,7 +733,11 @@ fn finish(s: &mut Studio) {
             let args = json!({ "points": points, "profile": o.truss_profile, "closed": closed, "layer": layer });
             created(s, "truss.run", args, "tool.run");
         }
-        Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Run if !pts.is_empty() => {
+        Tool::Railing if pts.len() >= 2 => {
+            let h = s.ui.options.railing_height;
+            created(s, "railing.create", json!({ "path": pts, "height": h, "layer": layer }), "tool.railing");
+        }
+        Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Run | Tool::Railing if !pts.is_empty() => {
             s.ui.error(t("status.too_few_points"));
         }
         _ => {}
@@ -760,26 +764,39 @@ pub fn created_message(what: &str) -> String {
     }
 }
 
+/// Two clicks with the truss or the beam tool.
+fn create_line(s: &mut Studio, a: P2, b: P2) {
+    if s.ui.tool == Tool::Beam { create_beam(s, a, b) } else { create_truss(s, a, b) }
+}
+
 fn create_truss(s: &mut Studio, a: P2, b: P2) {
+    let o = &s.ui.options;
+    let args = json!({ "profile": o.truss_profile });
+    let h = o.truss_height;
+    create_between(s, a, b, h, args, "truss.create", "tool.truss");
+}
+
+fn create_beam(s: &mut Studio, a: P2, b: P2) {
+    let o = &s.ui.options;
+    let args = json!({ "width": o.beam_width, "height": o.beam_height });
+    let h = o.beam_level;
+    create_between(s, a, b, h, args, "beam.create", "tool.beam");
+}
+
+/// A straight piece between two plan points at height `h`.
+fn create_between(s: &mut Studio, a: P2, b: P2, h: f64, mut args: Value, cmd: &str, what: &str) {
     s.ui.gesture = Gesture::default();
     if math::dist(a, b) < 1.0 {
         return;
     }
-    let o = &s.ui.options;
-    let h = o.truss_height;
-    let args = json!({
-        "start": [a[0], a[1], h], "end": [b[0], b[1], h],
-        "profile": o.truss_profile, "layer": s.active_layer_arg(),
-    });
-    created(s, "truss.create", args, "tool.truss");
+    args["start"] = json!([a[0], a[1], h]);
+    args["end"] = json!([b[0], b[1], h]);
+    args["layer"] = json!(s.active_layer_arg());
+    created(s, cmd, args, what);
 }
 
-/// How far under a batten's axis a fixture clicked onto it hangs, mm.
-pub const PIPE_HANG: f64 = 60.0;
-
-/// Click with the fixture tool: on a truss it hangs there (under the bottom chord), on
-/// a batten under the pipe, on a support on top of it; elsewhere it stands on the
-/// layer.
+/// Click with the fixture tool: on a truss, fly bar or beam it hangs there, on a support
+/// it sits on top; elsewhere it stands on the layer.
 fn place_fixture(s: &mut Studio, ids: &[Id], raw: P2, cursor: Snapped, tol: f64) {
     let doc = s.engine.doc();
     let stand = pick(
@@ -794,22 +811,10 @@ fn place_fixture(s: &mut Studio, ids: &[Id], raw: P2, cursor: Snapped, tol: f64)
         tol,
         &PlanStyle::default(),
     );
-    let args = match truss_at(doc, ids.iter().copied(), raw, tol) {
+    let args = match rail_at(doc, ids.iter().copied(), raw, tol) {
         Some(hit) => {
-            let length = match &doc.objects[&hit.id].kind {
-                ObjectKind::Truss { length, .. } => *length,
-                _ => 0.0,
-            };
-            let along = match s.ui.snap.grid {
-                Some(g) => round_to(hit.along, g).clamp(0.0, length),
-                None => hit.along,
-            };
-            json!({ "parent": hit.id, "position": [along, 0.0, -hit.height / 2.0] })
-        }
-        None if let Some(b) = object_at(s, ids, raw, tol, is_batten) => {
-            let x = local_on(s, b, raw).x;
-            let x = s.ui.snap.grid.map_or(x, |g| round_to(x, g));
-            json!({ "parent": b, "position": [x, 0.0, -crate::tools::PIPE_HANG] })
+            let along = s.ui.snap.grid.map_or(hit.along, |g| round_to(hit.along, g));
+            json!({ "parent": hit.id, "position": hit.rail.at(along) })
         }
         None if let Some(sp) = object_at(s, ids, raw, tol, |k| matches!(k, ObjectKind::Support { .. })) => {
             // On a stand or base: on top, upright (turned over like floor fixtures).
@@ -885,7 +890,7 @@ fn create_curtain(s: &mut Studio, ids: &[Id], a: P2, b: P2, tol: f64) {
     created(s, "curtain.create", args, "tool.curtain");
 }
 
-/// One click places a batten, proscenium, wing set, platform, support or hoist.
+/// One click places a batten, proscenium, wing set, platform, support, hoist or stair.
 fn place_stage(s: &mut Studio, ids: &[Id], raw: P2, p: P2, tol: f64) {
     let o = s.ui.options.clone();
     let layer = s.active_layer_arg();
@@ -920,6 +925,10 @@ fn place_stage(s: &mut Studio, ids: &[Id], raw: P2, p: P2, tol: f64) {
             ("support.create", json!({ "position": [p[0], p[1], 0.0], "preset": o.support_preset, "layer": layer }))
         }
         Tool::Hoist => ("hoist.create", json!({ "position": [p[0], p[1], o.hoist_height], "layer": layer })),
+        Tool::Stair => (
+            "stair.create",
+            json!({ "position": [p[0], p[1], 0.0], "width": o.stair_width, "rise": o.stair_rise, "layer": layer }),
+        ),
         _ => return,
     };
     let what = s.ui.tool.key();
@@ -962,6 +971,16 @@ fn stage_ghost(tool: Tool, o: &crate::state::ToolOptions, c: P2) -> Vec<(ObjectK
             }
         }
         Tool::Hoist => ObjectKind::Hoist { capacity_kg: 0.0, weight_kg: 0.0 },
+        Tool::Stair => ObjectKind::Stair {
+            width: o.stair_width,
+            rise: o.stair_rise,
+            steps: stagecraft_core::stair::default_steps(o.stair_rise),
+            going: stagecraft_core::stair::GOING,
+            landings: Vec::new(),
+            rail_left: true,
+            rail_right: true,
+            solid: false,
+        },
         Tool::Wings => {
             let leg = |x: f64| {
                 let k = ObjectKind::Masking {
@@ -1052,7 +1071,15 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
     // Typed values move the preview to where Enter or a click will put the point.
     let typed = match (s.ui.tool, crate::hud::segment(s)) {
         (
-            Tool::Wall | Tool::Floor | Tool::Truss | Tool::Move | Tool::Run | Tool::Ceiling | Tool::Curtain,
+            Tool::Wall
+            | Tool::Floor
+            | Tool::Truss
+            | Tool::Beam
+            | Tool::Move
+            | Tool::Run
+            | Tool::Railing
+            | Tool::Ceiling
+            | Tool::Curtain,
             Some((_, to)),
         ) => Some(to),
         _ => None,
@@ -1117,7 +1144,13 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
             let mut path = pts.clone();
             path.push(c);
             ghosts(ghost(
-                ObjectKind::Wall { path, height: o.wall_height, thickness: o.wall_thickness, openings: Vec::new() },
+                ObjectKind::Wall {
+                    path,
+                    height: o.wall_height,
+                    thickness: o.wall_thickness,
+                    openings: Vec::new(),
+                    top: Vec::new(),
+                },
                 Placement::default(),
                 style,
             ));
@@ -1147,7 +1180,16 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
                 ghosts(ghost(kind, placement, style));
             }
         }
-        (Tool::Batten | Tool::Proscenium | Tool::Wings | Tool::Platform | Tool::Support | Tool::Hoist, Some(c)) => {
+        (Tool::Railing, Some(c)) if !pts.is_empty() => {
+            let mut path = pts.clone();
+            path.push(c);
+            let kind = ObjectKind::Railing { path, height: o.railing_height, infill: Default::default() };
+            ghosts(ghost(kind, Placement::default(), style));
+        }
+        (
+            Tool::Batten | Tool::Proscenium | Tool::Wings | Tool::Platform | Tool::Support | Tool::Hoist | Tool::Stair,
+            Some(c),
+        ) => {
             for (kind, placement) in stage_ghost(s.ui.tool, o, c) {
                 ghosts(ghost(kind, placement, style));
             }
@@ -1160,13 +1202,19 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
                 p.extend(Shape::dashed_line(&[sp[sp.len() - 1], sp[0]], thin, 6.0, 4.0));
             }
         }
-        (Tool::Truss, Some(c)) if !pts.is_empty() => {
+        (Tool::Truss | Tool::Beam, Some(c)) if !pts.is_empty() => {
             let a = pts[0];
             let d = math::sub(c, a);
             let len = math::length(d);
             if len > 1.0 {
                 let placement = Placement { position: [a[0], a[1], 0.0], rotation: [0.0, 0.0, math::angle_deg(d)] };
-                ghosts(ghost(ObjectKind::Truss { length: len, profile: o.truss_profile.clone() }, placement, style));
+                let kind = if s.ui.tool == Tool::Beam {
+                    let (width, height) = (o.beam_width, o.beam_height);
+                    ObjectKind::Beam { length: len, width, height, hang: None, max_load: None }
+                } else {
+                    ObjectKind::Truss { length: len, profile: o.truss_profile.clone() }
+                };
+                ghosts(ghost(kind, placement, style));
             }
         }
         (Tool::Calibrate, Some(c)) if !pts.is_empty() => {
@@ -1216,7 +1264,7 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
 
     // Where a click closes the outline: a ring on the first corner, filled when the
     // pointer is on it.
-    if matches!(s.ui.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Run) && pts.len() >= 3 {
+    if matches!(s.ui.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Run | Tool::Railing) && pts.len() >= 3 {
         let at = cam.to_screen(pts[0]);
         let on = g.cursor.is_some_and(|c| math::dist(c.point, pts[0]) <= tolerance(cam));
         if on {

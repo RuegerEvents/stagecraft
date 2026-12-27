@@ -347,12 +347,13 @@ pub fn sync_objects(doc: &mut Document, ids: &[Id]) {
             continue;
         }
         let new_kind = match &o.kind {
-            ObjectKind::Wall { path, height, thickness, openings } => match chain(s, &link.edges) {
+            ObjectKind::Wall { path, height, thickness, openings, top } => match chain(s, &link.edges) {
                 Some((p, _)) if p != *path => Some(ObjectKind::Wall {
                     path: p,
                     height: *height,
                     thickness: *thickness,
                     openings: openings.clone(),
+                    top: top.clone(),
                 }),
                 _ => None,
             },

@@ -3,7 +3,7 @@
 
 use glam::{DAffine3, DVec3};
 use stagecraft_core::model::{Gather, MaskingRole, P2, SupportStyle, Understructure, parse_color};
-use stagecraft_core::{Object, ObjectKind};
+use stagecraft_core::{Object, ObjectKind, roof};
 
 use super::fabric::{self, CLOTH, Drape};
 use super::{to_plan, to_plan_2d};
@@ -459,23 +459,89 @@ pub fn hoist_mesh(_obj: &Object, lod: Lod) -> Mesh {
 // ---------------------------------------------------------------- ceilings
 
 pub fn ceiling_plan(w: &DAffine3, obj: &Object, _style: &PlanStyle) -> Vec<PlanPrim> {
-    let ObjectKind::Ceiling { outline, show_in_plan, .. } = &obj.kind else { return Vec::new() };
+    let ObjectKind::Ceiling { outline, show_in_plan, dormers, .. } = &obj.kind else { return Vec::new() };
     if !show_in_plan {
         return Vec::new();
     }
-    vec![PlanPrim::Polyline {
+    let mut out = vec![PlanPrim::Polyline {
         points: outline.iter().map(|p| to_plan_2d(w, *p)).collect(),
         closed: true,
         line: LineClass::Hidden,
-    }]
+    }];
+    // Dormers: their valleys and the ridge.
+    for d in roof::place(outline, dormers).into_iter().flatten() {
+        let p = |q: P2| to_plan_2d(w, q);
+        out.push(PlanPrim::line(vec![p(d.a), p(d.apex), p(d.b)], LineClass::Hidden));
+        out.push(PlanPrim::line(vec![p(d.mid), p(d.apex)], LineClass::Hidden));
+    }
+    out
 }
 
 pub fn ceiling_mesh(obj: &Object) -> Mesh {
-    let ObjectKind::Ceiling { outline, thickness, .. } = &obj.kind else { return Mesh::empty() };
+    let ObjectKind::Ceiling { outline, thickness, slope, dormers, .. } = &obj.kind else { return Mesh::empty() };
     let mut m = Mesh::empty();
     m.set_material(MaterialClass::Wall);
-    m.extrude(outline, 0.0, thickness.max(1.0));
+    let t = thickness.max(1.0);
+    let under = |p: P2| roof::underside(slope.as_ref(), p);
+    let placed: Vec<roof::PlacedDormer> = roof::place(outline, dormers).into_iter().flatten().collect();
+    if placed.is_empty() {
+        m.slab(outline, under, t);
+        return m;
+    }
+    m.slab(&roof::notched(outline, &placed), under, t);
+    for d in &placed {
+        let peak = under(d.mid) + dormers[d.index].height;
+        // Two slopes between the gable's peak, the end of the ridge and the eaves.
+        for foot in [d.a, d.b] {
+            let tri = [foot, d.apex, d.mid];
+            let plane = Plane3::through(tri, [under(foot), under(d.apex), peak]);
+            m.slab(&tri, |p| plane.at(p), t);
+        }
+        gable(&mut m, d, [under(d.a), under(d.b), peak], t.min(GABLE));
+    }
     m
+}
+
+/// Largest thickness of a dormer's gable wall, mm.
+const GABLE: f64 = 100.0;
+
+/// The upright triangle that closes a dormer over the outline, `t` thick inwards.
+fn gable(m: &mut Mesh, d: &roof::PlacedDormer, [za, zb, peak]: [f64; 3], t: f64) {
+    let v = |p: P2, z: f64| DVec3::new(p[0], p[1], z);
+    let inward = (v(d.apex, 0.0) - v(d.mid, 0.0)).normalize_or_zero();
+    let outer = [v(d.a, za), v(d.b, zb), v(d.mid, peak)];
+    let inner = outer.map(|p| p + inward * t);
+    // Wound so the outer face looks away from the roof.
+    let flip = (outer[1] - outer[0]).cross(outer[2] - outer[0]).dot(inward) > 0.0;
+    let (f, b) = if flip { ([0, 2, 1], [0, 1, 2]) } else { ([0, 1, 2], [0, 2, 1]) };
+    m.flat(&outer, &[f], -inward);
+    m.flat(&inner, &[b], inward);
+    for i in 0..3 {
+        let (i, j) = (f[i], f[(i + 1) % 3]);
+        m.quad(outer[j], outer[i], inner[i], inner[j]);
+    }
+}
+
+/// A plane over the plan through three points.
+struct Plane3 {
+    o: P2,
+    z: f64,
+    grad: P2,
+}
+
+impl Plane3 {
+    fn through(p: [P2; 3], z: [f64; 3]) -> Self {
+        let (u, v) = ([p[1][0] - p[0][0], p[1][1] - p[0][1]], [p[2][0] - p[0][0], p[2][1] - p[0][1]]);
+        let (zu, zv) = (z[1] - z[0], z[2] - z[0]);
+        let det = u[0] * v[1] - u[1] * v[0];
+        let grad =
+            if det.abs() < 1e-9 { [0.0, 0.0] } else { [(zu * v[1] - zv * u[1]) / det, (zv * u[0] - zu * v[0]) / det] };
+        Self { o: p[0], z: z[0], grad }
+    }
+
+    fn at(&self, p: P2) -> f64 {
+        self.z + self.grad[0] * (p[0] - self.o[0]) + self.grad[1] * (p[1] - self.o[1])
+    }
 }
 
 /// Where things attach on a support: the top of its mast or plate, local mm.

@@ -39,6 +39,11 @@ UX. Commits are GPG-signed.
   (`at` along the centre line or `near` a world point), `wall.update_opening`, `wall.remove_opening`
   (`commands/opening.rs`); `core/src/wall.rs` places them on straight stretches clear of
   the mitres, geom `kinds/wall.rs` cuts plan and mesh (3D doors stand closed in the hole).
+  Its `top` is an edge that is not level ([distance, height] points, `wall::Top`).
+  Building parts (`commands/building.rs`, geom `kinds/building.rs`): `beam`, `stair`
+  (profile maths in `core/src/stair.rs`), `railing`. A `ceiling` with a `slope` is a roof;
+  its `dormers` sit on outline edges (`core/src/roof.rs`).
+  What things hang on along a line is defined once, in `mounts::rail`.
   Battens keep position and trim in their placement (y, z); things hang on them by
   attachment. Stage commands are in `commands/stage.rs`, truss runs/nodes, load
   report and per-object plan style in `commands/rigging.rs`.

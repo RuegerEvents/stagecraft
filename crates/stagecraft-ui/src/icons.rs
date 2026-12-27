@@ -41,6 +41,9 @@ static ICONS: &[(&str, &[u8])] = icons![
     "support" => "stage/support.svg",
     "hoist" => "stage/hoist.svg",
     "ceiling" => "stage/ceiling.svg",
+    "beam" => "stage/beam.svg",
+    "stair" => "stage/stair.svg",
+    "railing" => "stage/railing.svg",
     "c-horizontal" => "stage/c-horizontal.svg",
     "c-vertical" => "stage/c-vertical.svg",
     "c-parallel" => "stage/c-parallel.svg",
@@ -156,6 +159,9 @@ pub fn tool_icon(tool: Tool) -> &'static str {
         Tool::Support => "support",
         Tool::Hoist => "hoist",
         Tool::Ceiling => "ceiling",
+        Tool::Beam => "beam",
+        Tool::Stair => "stair",
+        Tool::Railing => "railing",
     }
 }
 

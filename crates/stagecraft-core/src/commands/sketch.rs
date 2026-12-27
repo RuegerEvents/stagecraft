@@ -581,7 +581,13 @@ fn linked_wall(
     let (path, _) = sketch::chain(&s, &edges).ok_or_else(|| CmdError::invalid("the edges do not form a chain"))?;
     common.layer = Some(l.to_string());
     let p = Placement { position: [0.0, 0.0, z], ..Default::default() };
-    let v = insert(ctx, common, "Wall", p, ObjectKind::Wall { path, height, thickness, openings: Vec::new() })?;
+    let v = insert(
+        ctx,
+        common,
+        "Wall",
+        p,
+        ObjectKind::Wall { path, height, thickness, openings: Vec::new(), top: Vec::new() },
+    )?;
     let id = super::id_of(&v);
     ctx.doc_mut().objects.get_mut(&id).expect("created").sketch = Some(SketchLink { edges });
     Ok(id)

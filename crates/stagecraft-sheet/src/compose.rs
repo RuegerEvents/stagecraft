@@ -166,7 +166,7 @@ fn cut_style(m: MaterialClass) -> (Rgb, f64, f64) {
         MaterialClass::Metal => (Rgb(40, 40, 40), 0.0, 0.0),
         MaterialClass::Fixture | MaterialClass::Lens => (Rgb(170, 170, 170), 0.0, 0.0),
         MaterialClass::Curtain | MaterialClass::Masking => (Rgb(95, 95, 95), 0.0, 0.0),
-        MaterialClass::Deck => (Rgb::WHITE, 135.0, 1.6),
+        MaterialClass::Deck | MaterialClass::Timber => (Rgb::WHITE, 135.0, 1.6),
         MaterialClass::Floor => (Rgb::WHITE, 45.0, 2.0),
         MaterialClass::Wall | MaterialClass::Generic => (Rgb::WHITE, 45.0, 1.2),
     }

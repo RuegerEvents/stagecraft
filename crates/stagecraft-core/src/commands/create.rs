@@ -16,7 +16,7 @@ pub(super) fn register(r: &mut Registry) {
     r.add("wall.create", Kind::Edit, "Create a wall along a polyline", wall);
     r.add("truss.create", Kind::Edit, "Create a straight truss piece from start to end", truss);
     r.add("floor.update", Kind::Edit, "Change outline or thickness of one floor", floor_update);
-    r.add("wall.update", Kind::Edit, "Change path, height or thickness of one wall", wall_update);
+    r.add("wall.update", Kind::Edit, "Change path, height, top edge or thickness of one wall", wall_update);
     r.add("truss.update", Kind::Edit, "Change length or profile of one truss piece", truss_update);
 }
 
@@ -119,6 +119,18 @@ struct WallArgs {
     /// Base height above the layer, mm. Default 0.
     #[serde(default)]
     z: f64,
+    /// A top edge that is not level (gable, wall under a roof slope): points
+    /// `[distance along the centre line, height above the base]`, mm, from the wall's
+    /// first point on, e.g. `[[0, 3000], [4000, 6000], [8000, 3000]]`. Two points at one
+    /// distance make a step. Overrides `height`.
+    #[serde(default)]
+    top: Vec<P2>,
+}
+
+/// Checks a top edge and returns its highest point, the wall's `height`.
+fn top_height(top: &[P2], level: f64) -> Result<f64, CmdError> {
+    crate::wall::Top::check(top).map_err(CmdError::invalid_args)?;
+    Ok(top.iter().map(|p| p[1]).reduce(f64::max).unwrap_or(level))
 }
 
 fn d3000() -> f64 {
@@ -134,13 +146,14 @@ fn wall(ctx: &mut Ctx, a: WallArgs) -> CmdResult {
     }
     positive("height", a.height)?;
     positive("thickness", a.thickness)?;
+    let height = top_height(&a.top, a.height)?;
     let p = Placement { position: [0.0, 0.0, a.z], ..Default::default() };
     insert(
         ctx,
         a.common,
         "Wall",
         p,
-        ObjectKind::Wall { path: a.path, height: a.height, thickness: a.thickness, openings: Vec::new() },
+        ObjectKind::Wall { path: a.path, height, thickness: a.thickness, openings: Vec::new(), top: a.top },
     )
 }
 
@@ -225,10 +238,13 @@ struct WallUpdateArgs {
     id: Id,
     /// New centre line in plan, mm, relative to the wall's placement; at least 2 points.
     path: Option<Vec<P2>>,
-    /// mm.
+    /// mm. Makes the top level again.
     height: Option<f64>,
     /// mm.
     thickness: Option<f64>,
+    /// New top edge as `[distance along the centre line, height]` points, mm (see
+    /// `wall.create`); an empty list makes it level at the present height.
+    top: Option<Vec<P2>>,
 }
 
 fn wall_update(ctx: &mut Ctx, a: WallUpdateArgs) -> CmdResult {
@@ -244,12 +260,17 @@ fn wall_update(ctx: &mut Ctx, a: WallUpdateArgs) -> CmdResult {
         return Err(CmdError::invalid("this wall follows the sketch; change the sketch, or sketch.unlink it first"));
     }
     let o = kind_mut(ctx, a.id, "wall")?;
-    let ObjectKind::Wall { path, height, thickness, .. } = &mut o.kind else { unreachable!() };
+    let ObjectKind::Wall { path, height, thickness, top, .. } = &mut o.kind else { unreachable!() };
     if let Some(v) = a.path {
         *path = v;
     }
     if let Some(v) = a.height {
         *height = v;
+        top.clear();
+    }
+    if let Some(v) = a.top {
+        *height = top_height(&v, *height)?;
+        *top = v;
     }
     if let Some(v) = a.thickness {
         *thickness = v;

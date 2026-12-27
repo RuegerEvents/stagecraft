@@ -33,12 +33,21 @@ pub const CAP_MATERIAL: u32 = 15;
 pub const TINT_FLAG: u32 = 0x8000_0000;
 pub const FLAG_SELECTED: u32 = 1;
 
-/// GPU-ready triangles with a version, so the renderer uploads only on change.
+/// GPU-ready triangles with a version, so the renderer uploads only on change. Versions
+/// are unique across scenes: several share one renderer when sheets are rendered.
 #[derive(Clone, Debug, Default)]
 pub struct Buffers {
     pub version: u64,
     pub vertices: Arc<Vec<Vertex>>,
     pub indices: Arc<Vec<u32>>,
+}
+
+impl Buffers {
+    fn new(vertices: Vec<Vertex>, indices: Vec<u32>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let version = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { version, vertices: Arc::new(vertices), indices: Arc::new(indices) }
+    }
 }
 
 struct Entry {
@@ -76,9 +85,9 @@ pub struct Scene {
     pub mesh_builds: u64,
 }
 
-/// The detail level for a truss of `width` mm at `centre`.
-pub fn truss_lod(cam: &Camera3d, centre: DVec3, width: f64, truss_count: usize) -> Lod {
-    let points = width * cam.points_per_mm_at(centre);
+/// The detail level for a truss of `width` mm at the point `at`.
+pub fn truss_lod(cam: &Camera3d, at: DVec3, width: f64, truss_count: usize) -> Lod {
+    let points = width * cam.points_per_mm_at(at);
     let by_size = if points >= FULL_POINTS {
         Lod::Full
     } else if points >= SIMPLE_POINTS {
@@ -133,12 +142,14 @@ impl Scene {
                 let Some(size) = stagecraft_geom::kinds::detail_size(o) else { return Lod::Full };
                 let is_truss = matches!(o.kind, ObjectKind::Truss { .. } | ObjectKind::TrussNode { .. });
                 let width = size.max(1.0);
-                let centre = match self.entries.get(id).and_then(|e| e.bounds) {
-                    Some((lo, hi)) => (lo + hi) / 2.0,
+                // Measured at the nearest point: a long railing beside the eye is close even
+                // when its middle is far away.
+                let nearest = match self.entries.get(id).and_then(|e| e.bounds) {
+                    Some((lo, hi)) => cam.eye().clamp(lo, hi),
                     None => stagecraft_core::geom::world(doc, *id).map_or(DVec3::ZERO, |w| w.translation),
                 };
                 // The many-truss cap applies to truss only.
-                truss_lod(cam, centre, width, if is_truss { truss_count } else { 0 })
+                truss_lod(cam, nearest, width, if is_truss { truss_count } else { 0 })
             })
             .collect()
     }
@@ -152,16 +163,12 @@ impl Scene {
             let profile = stagecraft_core::patch::fixture_type(doc, obj).map(|ft| &ft.asset);
             let preset = stagecraft_core::props::spec(obj).map(|(p, _)| p.key);
             let array = obj.attrs.get(stagecraft_core::array::ATTR);
-            // Allow a model to carry its own opaque sRGB finish.
-            let model_color = if matches!(obj.kind, ObjectKind::Model { .. }) {
-                obj.attrs
-                    .get("model.color")
-                    .and_then(|v| v.strip_prefix('#'))
-                    .filter(|v| v.len() == 6)
-                    .and_then(|v| u32::from_str_radix(v, 16).ok())
-            } else {
-                None
-            };
+            // Any object may carry its own opaque sRGB finish, as in the MVR export.
+            let model_color = obj
+                .attrs
+                .get("model.color")
+                .and_then(|v| stagecraft_core::model::parse_color(v))
+                .map(|[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b));
             if let Some(e) = self.entries.get(id)
                 && e.preset == preset
                 && e.model_color == model_color
@@ -227,8 +234,7 @@ impl Scene {
             }));
             indices.extend(m.indices.iter().map(|i| i + base));
         }
-        self.buffers =
-            Buffers { version: self.buffers.version + 1, vertices: Arc::new(vertices), indices: Arc::new(indices) };
+        self.buffers = Buffers::new(vertices, indices);
     }
 
     /// Cut faces for the section planes, recomputed only when planes or geometry change.
@@ -270,8 +276,7 @@ impl Scene {
                 }
             }
         }
-        self.caps =
-            Buffers { version: self.caps.version + 1, vertices: Arc::new(vertices), indices: Arc::new(indices) };
+        self.caps = Buffers::new(vertices, indices);
     }
 
     /// Bounds of everything drawn, or `None`.
@@ -487,6 +492,24 @@ mod tests {
         s.sync(e.doc(), &ids(&e), &[id(&high)], &Camera3d::default());
         s.update_caps(&x);
         assert_eq!(s.caps.vertices.iter().filter(|v| v.flags & FLAG_SELECTED != 0).count(), 4);
+    }
+
+    #[test]
+    fn a_long_railing_beside_the_eye_keeps_its_balusters() {
+        let mut e = stagecraft_core::Engine::new();
+        e.execute("railing.create", serde_json::json!({ "path": [[0, 0], [0, 60000]] })).unwrap();
+        let ids: Vec<Id> = e.doc().objects.keys().copied().collect();
+        let mut cam = Camera3d::default();
+        let mut triangles = |y: f64| {
+            cam.look(DVec3::new(1000.0, y, 1500.0), DVec3::new(0.0, 60_000.0, 1000.0));
+            let mut s = Scene::default();
+            // The first pass measures the bounds, the second picks the detail level.
+            s.sync(e.doc(), &ids, &[], &cam);
+            s.sync(e.doc(), &ids, &[], &cam);
+            s.buffers.indices.len() / 3
+        };
+        let (beside, far) = (triangles(-1000.0), triangles(-400_000.0));
+        assert!(beside > 5 * far, "{beside} {far}");
     }
 
     #[test]

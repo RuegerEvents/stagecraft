@@ -13,8 +13,7 @@ pub fn supported(o: &Object) -> bool {
 }
 
 pub fn host(o: &Object) -> bool {
-    matches!(o.kind, ObjectKind::Truss { .. } | ObjectKind::Batten { .. })
-        || props::spec(o).is_some_and(|(p, _)| matches!(p.key, "pole" | "sub"))
+    mounts::rail(&o.kind).is_some() || props::spec(o).is_some_and(|(p, _)| matches!(p.key, "pole" | "sub"))
 }
 
 fn describe(doc: &Document, id: Id) -> String {
@@ -52,11 +51,7 @@ pub fn choose(ui: &mut Ui, s: &mut Studio, id: Id) {
                         .zip(geom::world(&doc, id))
                         .map(|(p, c)| p.inverse().transform_point3(c.translation).x)
                         .unwrap_or_default();
-                    let along = match doc.objects[&parent].kind {
-                        ObjectKind::Truss { length, .. } => along.clamp(0., length),
-                        ObjectKind::Batten { length, .. } => along.clamp(-length / 2., length / 2.),
-                        _ => 0.,
-                    };
+                    let along = mounts::rail(&doc.objects[&parent].kind).map_or(0., |r| r.at(along)[0]);
                     s.ui.library.designs.rehang = Some((id, parent, along));
                     ui.close();
                 }
@@ -79,12 +74,7 @@ pub fn preview(ui: &mut Ui, s: &mut Studio) {
         }
         ui.label(format!("→ {}", describe(doc, parent)));
         let mut args = json!({"id":id,"parent":parent});
-        let range = match p.kind {
-            ObjectKind::Truss { length, .. } => Some(0.0..=length),
-            ObjectKind::Batten { length, .. } => Some(-length / 2.0..=length / 2.0),
-            _ => None,
-        };
-        if let Some(range) = range {
+        if let Some(range) = mounts::rail(&p.kind).map(|r| r.min..=r.max) {
             ui.label(t("rig.along"));
             ui.add(egui::Slider::new(&mut along, range).suffix(" mm"));
             args["along"] = json!(along);
@@ -241,10 +231,7 @@ pub fn weight(ui: &mut Ui, s: &mut Studio, objects: &[&Object]) {
 }
 
 pub fn positions(ui: &mut Ui, s: &mut Studio, doc: &Document, o: &Object) {
-    if !matches!(
-        o.kind,
-        ObjectKind::Truss { .. } | ObjectKind::TrussRun { .. } | ObjectKind::Batten { .. } | ObjectKind::Hoist { .. }
-    ) {
+    if mounts::rail(&o.kind).is_none() && !matches!(o.kind, ObjectKind::TrussRun { .. } | ObjectKind::Hoist { .. }) {
         return;
     }
     let positions = load::positions(doc, o.id);

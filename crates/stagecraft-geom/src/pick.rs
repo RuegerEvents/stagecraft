@@ -1,9 +1,9 @@
 //! Selection: bounds, hit tests and box selection on plan primitives.
 
 use stagecraft_core::model::P2;
+use stagecraft_core::mounts::{self, Rail};
 use stagecraft_core::{Document, Id, Object, ObjectKind};
 
-use crate::kinds::truss::profile_of;
 use crate::{Bounds, PlanPrim, PlanStyle, math, plan};
 
 /// The box around a set of primitives.
@@ -45,12 +45,17 @@ pub fn rank(kind: &ObjectKind) -> u8 {
         ObjectKind::Truss { .. }
         | ObjectKind::TrussNode { .. }
         | ObjectKind::Batten { .. }
+        | ObjectKind::Beam { .. }
         | ObjectKind::Support { .. } => 1,
         ObjectKind::Wall { .. }
+        | ObjectKind::Railing { .. }
         | ObjectKind::Curtain { .. }
         | ObjectKind::Masking { .. }
         | ObjectKind::Proscenium { .. } => 2,
-        ObjectKind::Platform { .. } | ObjectKind::SeatRow { .. } | ObjectKind::Model { .. } => 3,
+        ObjectKind::Platform { .. }
+        | ObjectKind::Stair { .. }
+        | ObjectKind::SeatRow { .. }
+        | ObjectKind::Model { .. } => 3,
         ObjectKind::Floor { .. } => 4,
         ObjectKind::Ceiling { .. } => 5,
         ObjectKind::WingSet { .. } | ObjectKind::TrussRun { .. } | ObjectKind::Group { .. } => 6,
@@ -177,33 +182,31 @@ fn segment_hits_rect(a: P2, b: P2, r: &Bounds) -> bool {
     true
 }
 
-/// A truss piece under the pointer, for hanging things on it.
+/// Something with a hanging rail (truss, fly bar, beam) under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TrussHit {
+pub struct RailHit {
     pub id: Id,
-    /// mm along the piece from its start (local x), clamped to the piece.
+    /// mm along the host's local x, kept on the rail.
     pub along: f64,
-    /// The point on the truss axis in world plan mm.
+    /// The point on the host's axis in world plan mm.
     pub point: P2,
-    /// Profile height, mm, so a fixture can hang under the bottom chord.
-    pub height: f64,
+    /// The host's rail: [`Rail::at`] gives the hanging point.
+    pub rail: Rail,
 }
 
-/// The nearest truss whose band (profile width plus `tolerance`) contains `p`.
-pub fn truss_at(doc: &Document, ids: impl IntoIterator<Item = Id>, p: P2, tolerance: f64) -> Option<TrussHit> {
-    let mut best: Option<(f64, TrussHit)> = None;
+/// The nearest host whose band (its width plus `tolerance`) contains `p`.
+pub fn rail_at(doc: &Document, ids: impl IntoIterator<Item = Id>, p: P2, tolerance: f64) -> Option<RailHit> {
+    let mut best: Option<(f64, RailHit)> = None;
     for id in ids {
-        let Some(o) = doc.objects.get(&id) else { continue };
-        let ObjectKind::Truss { length, .. } = &o.kind else { continue };
+        let Some(rail) = doc.objects.get(&id).and_then(|o| mounts::rail(&o.kind)) else { continue };
         let Some(w) = stagecraft_core::geom::world(doc, id) else { continue };
-        let a = crate::kinds::to_plan(&w, [0.0; 3]);
-        let b = crate::kinds::to_plan(&w, [*length, 0.0, 0.0]);
+        let a = crate::kinds::to_plan(&w, [rail.min, 0.0, 0.0]);
+        let b = crate::kinds::to_plan(&w, [rail.max, 0.0, 0.0]);
         let t = math::project_t(a, b, p);
         let on = math::lerp(a, b, t);
         let d = math::dist(on, p);
-        let prof = profile_of(o);
-        if d <= prof.width / 2.0 + tolerance && best.is_none_or(|(bd, _)| d < bd) {
-            best = Some((d, TrussHit { id, along: t * length, point: on, height: prof.height }));
+        if d <= rail.width / 2.0 + tolerance && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, RailHit { id, along: rail.min + t * (rail.max - rail.min), point: on, rail }));
         }
     }
     best.map(|b| b.1)

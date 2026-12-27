@@ -215,7 +215,7 @@ fn register(r: &mut UiRegistry) {
     r.add("ui.set_snap", "Turn snaps on or off and set the grid", set_snap);
     r.add(
         "ui.set_tool_options",
-        "Options for new objects: fixture type, truss, wall, floor, batten, curtain, proscenium, wings, platform, support, hoist, ceiling",
+        "Options for new objects: fixture type, truss, wall, floor, batten, curtain, proscenium, wings, platform, support, hoist, ceiling, beam, stair, railing",
         set_options,
     );
     r.add(
@@ -800,7 +800,7 @@ fn camera(c: &mut UiCtx, a: CameraArgs) -> CmdResult {
         cam.projection = p;
     }
     if let Some(f) = a.fov {
-        if !(10.0..=120.0).contains(&f) {
+        if !stagecraft_core::sheet::FOV_RANGE.contains(&f) {
             return Err(CmdError::invalid_args("fov must be 10–120 degrees"));
         }
         cam.fov = f;
@@ -1208,6 +1208,18 @@ struct OptionsArgs {
     hoist_height: Option<f64>,
     /// Underside of new ceilings, mm.
     ceiling_height: Option<f64>,
+    /// Cross-section of new beams, mm across.
+    beam_width: Option<f64>,
+    /// Cross-section of new beams, mm up.
+    beam_height: Option<f64>,
+    /// Height of the axis of new beams above the layer, mm.
+    beam_level: Option<f64>,
+    /// mm.
+    stair_width: Option<f64>,
+    /// Floor to floor of new stairs, mm.
+    stair_rise: Option<f64>,
+    /// mm.
+    railing_height: Option<f64>,
     /// Fixture type (library key) the fixture tool places; empty = generic.
     fixture_type: Option<String>,
     /// Mode of new fixtures; empty = the type's first mode.
@@ -1245,6 +1257,11 @@ fn set_options(c: &mut UiCtx, a: OptionsArgs) -> CmdResult {
         (&mut o.wing_spacing, a.wing_spacing),
         (&mut o.wing_opening, a.wing_opening),
         (&mut o.platform_height, a.platform_height),
+        (&mut o.beam_width, a.beam_width),
+        (&mut o.beam_height, a.beam_height),
+        (&mut o.stair_width, a.stair_width),
+        (&mut o.stair_rise, a.stair_rise),
+        (&mut o.railing_height, a.railing_height),
     ] {
         if let Some(v) = v {
             if v <= 0.0 || !v.is_finite() {
@@ -1260,6 +1277,7 @@ fn set_options(c: &mut UiCtx, a: OptionsArgs) -> CmdResult {
         (&mut o.curtain_trim, a.curtain_trim),
         (&mut o.hoist_height, a.hoist_height),
         (&mut o.ceiling_height, a.ceiling_height),
+        (&mut o.beam_level, a.beam_level),
     ] {
         if let Some(v) = v {
             if !v.is_finite() {

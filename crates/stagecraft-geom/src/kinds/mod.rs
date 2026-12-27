@@ -3,6 +3,7 @@
 
 pub mod annot;
 pub mod array;
+pub mod building;
 pub mod fabric;
 pub mod fixture;
 pub mod floor;
@@ -63,6 +64,9 @@ pub fn plan_at(doc: &Document, w: &DAffine3, obj: &Object, style: &PlanStyle) ->
         ObjectKind::Support { .. } => stage::support_plan(w, obj, style),
         ObjectKind::Hoist { .. } => stage::hoist_plan(w, obj, style),
         ObjectKind::Ceiling { .. } => stage::ceiling_plan(w, obj, style),
+        ObjectKind::Beam { .. } => building::beam_plan(w, obj, style),
+        ObjectKind::Stair { .. } => building::stair_plan(w, obj, style),
+        ObjectKind::Railing { .. } => building::railing_plan(w, obj, style),
         ObjectKind::Model { .. } => model::plan(doc, w, obj, style),
         ObjectKind::Underlay { .. } => annot::underlay_plan(doc, w, obj),
         ObjectKind::Note { .. } => annot::note_plan(w, obj, style),
@@ -118,6 +122,9 @@ pub fn mesh(doc: &Document, obj: &Object, lod: Lod) -> Mesh {
         ObjectKind::Support { .. } => stage::support_mesh(obj, lod),
         ObjectKind::Hoist { .. } => stage::hoist_mesh(obj, lod),
         ObjectKind::Ceiling { .. } => stage::ceiling_mesh(obj),
+        ObjectKind::Beam { .. } => building::beam_mesh(obj),
+        ObjectKind::Stair { .. } => building::stair_mesh(obj, lod),
+        ObjectKind::Railing { .. } => building::railing_mesh(obj, lod),
         ObjectKind::Model { .. } => model::mesh(doc, obj),
         ObjectKind::WingSet { .. }
         | ObjectKind::TrussRun { .. }
@@ -140,6 +147,8 @@ pub fn detail_size(obj: &Object) -> Option<f64> {
         // GDTF models can be heavy; far away a low-poly model or a box will do.
         ObjectKind::Fixture { gdtf: Some(_), .. } => Some(120.0),
         ObjectKind::Platform { .. } | ObjectKind::Support { .. } | ObjectKind::Hoist { .. } => Some(60.0),
+        // Balusters stand 120 mm apart.
+        ObjectKind::Stair { .. } | ObjectKind::Railing { .. } => Some(120.0),
         _ => None,
     }
 }
@@ -170,15 +179,21 @@ pub fn snap_geometry(doc: &Document, obj: &Object) -> (Vec<P2>, Vec<[P2; 2]>) {
         ObjectKind::Floor { outline, .. } | ObjectKind::Ceiling { outline, .. } => {
             closed_ring(outline.iter().map(|p| to_plan_2d(&w, *p)).collect())
         }
-        ObjectKind::Wall { path, .. } => {
+        ObjectKind::Wall { path, .. } | ObjectKind::Railing { path, .. } => {
             let pts: Vec<P2> = path.iter().map(|p| to_plan_2d(&w, *p)).collect();
             let segs = pts.windows(2).map(|s| [s[0], s[1]]).collect();
             (pts, segs)
         }
-        ObjectKind::Truss { length, .. } => line(to_plan(&w, [0.0; 3]), to_plan(&w, [*length, 0.0, 0.0])),
+        ObjectKind::Truss { length, .. } | ObjectKind::Beam { length, .. } => {
+            line(to_plan(&w, [0.0; 3]), to_plan(&w, [*length, 0.0, 0.0]))
+        }
         ObjectKind::Batten { length, .. } => line(p2(-length / 2.0, 0.0), p2(length / 2.0, 0.0)),
         ObjectKind::Curtain { width, .. } | ObjectKind::Masking { width, .. } => {
             line(p2(-width / 2.0, 0.0), p2(width / 2.0, 0.0))
+        }
+        ObjectKind::Stair { width, rise, steps, going, landings, .. } => {
+            let (hw, run) = (width / 2.0, stagecraft_core::stair::run(*rise, *steps, *going, landings));
+            closed_ring(vec![p2(-hw, 0.0), p2(hw, 0.0), p2(hw, run), p2(-hw, run)])
         }
         ObjectKind::Platform { width, depth, .. } => {
             let (hw, hd) = (width / 2.0, depth / 2.0);

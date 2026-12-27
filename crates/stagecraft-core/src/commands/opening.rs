@@ -24,13 +24,24 @@ pub(super) fn register(r: &mut Registry) {
     r.add("wall.remove_opening", Kind::Edit, "Remove an opening from a wall", remove);
 }
 
-fn openings_of(doc: &Document, id: Id) -> Result<(Vec<P2>, f64, f64, Vec<Opening>), CmdError> {
-    match &object(doc, id)?.kind {
-        ObjectKind::Wall { path, height, thickness, openings } => {
-            Ok((path.clone(), *height, *thickness, openings.clone()))
+/// A wall's path and openings, and which of them fit.
+type Openings = (Vec<P2>, Vec<Opening>, Vec<bool>);
+
+fn openings_of(doc: &Document, id: Id) -> Result<Openings, CmdError> {
+    let kind = &object(doc, id)?.kind;
+    match kind {
+        ObjectKind::Wall { path, openings, .. } => {
+            let fits = placed(kind, openings).iter().map(Result::is_ok).collect();
+            Ok((path.clone(), openings.clone(), fits))
         }
         _ => Err(CmdError::invalid(format!("{id} is not a wall"))),
     }
+}
+
+/// Where `openings` would lie in the wall `kind`.
+fn placed(kind: &ObjectKind, openings: &[Opening]) -> Vec<Result<wall::Placed, String>> {
+    let ObjectKind::Wall { path, height, thickness, top, .. } = kind else { return Vec::new() };
+    wall::place(path, wall::Top::new(*height, top), *thickness, openings)
 }
 
 /// `at`, or the distance along the wall nearest to the world plan point `near`.
@@ -49,8 +60,7 @@ fn position(doc: &Document, id: Id, path: &[P2], at: Option<f64>, near: Option<P
 
 /// Store the openings if every one that fitted before (and the changed one) fits.
 fn store(ctx: &mut Ctx, id: Id, openings: Vec<Opening>, changed: usize, before: &[bool]) -> CmdResult {
-    let (path, height, thickness, _) = openings_of(ctx.doc(), id)?;
-    let fits = wall::place(&path, height, thickness, &openings);
+    let fits = placed(&object(ctx.doc(), id)?.kind, &openings);
     if let Err(e) = &fits[changed] {
         return Err(CmdError::invalid(format!("opening {changed}: {e}")));
     }
@@ -66,10 +76,6 @@ fn store(ctx: &mut Ctx, id: Id, openings: Vec<Opening>, changed: usize, before: 
     let ObjectKind::Wall { openings: slot, .. } = &mut kind_mut(ctx, id, "wall")?.kind else { unreachable!() };
     *slot = openings;
     Ok(json!({ "index": changed, "opening": o, "span": [o.span().0, o.span().1], "stretch": p.stretch }))
-}
-
-fn fitting(path: &[P2], height: f64, thickness: f64, openings: &[Opening]) -> Vec<bool> {
-    wall::place(path, height, thickness, openings).iter().map(Result::is_ok).collect()
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -106,10 +112,9 @@ fn default_height() -> f64 {
 }
 
 fn add(ctx: &mut Ctx, a: AddArgs) -> CmdResult {
-    let (path, height, thickness, mut openings) = openings_of(ctx.doc(), a.id)?;
+    let (path, mut openings, before) = openings_of(ctx.doc(), a.id)?;
     let at = position(ctx.doc(), a.id, &path, a.at, a.near)?
         .ok_or_else(|| CmdError::invalid_args("give `at` (mm along the wall) or `near` (a plan point)"))?;
-    let before = fitting(&path, height, thickness, &openings);
     openings.push(Opening { at, width: a.width, height: a.height, sill: a.sill, door: a.door });
     let i = openings.len() - 1;
     store(ctx, a.id, openings, i, &before)
@@ -139,8 +144,7 @@ struct UpdateArgs {
 }
 
 fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
-    let (path, height, thickness, mut openings) = openings_of(ctx.doc(), a.id)?;
-    let before = fitting(&path, height, thickness, &openings);
+    let (path, mut openings, before) = openings_of(ctx.doc(), a.id)?;
     let at = position(ctx.doc(), a.id, &path, a.at, a.near)?;
     let o = openings
         .get_mut(a.index)
@@ -175,7 +179,7 @@ struct RemoveArgs {
 }
 
 fn remove(ctx: &mut Ctx, a: RemoveArgs) -> CmdResult {
-    let (_, _, _, mut openings) = openings_of(ctx.doc(), a.id)?;
+    let (_, mut openings, _) = openings_of(ctx.doc(), a.id)?;
     if a.index >= openings.len() {
         return Err(CmdError::not_found("opening", format!("{} in wall {}", a.index, a.id)));
     }
@@ -189,8 +193,8 @@ fn remove(ctx: &mut Ctx, a: RemoveArgs) -> CmdResult {
 /// command results.
 pub(super) fn not_fitting(kind: &ObjectKind) -> Value {
     match kind {
-        ObjectKind::Wall { path, height, thickness, openings } => {
-            let bad: Vec<Value> = wall::place(path, *height, *thickness, openings)
+        ObjectKind::Wall { openings, .. } => {
+            let bad: Vec<Value> = placed(kind, openings)
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, r)| r.err().map(|e| json!({ "index": i, "problem": e })))

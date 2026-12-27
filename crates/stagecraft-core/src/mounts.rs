@@ -12,9 +12,49 @@ pub enum Constraint {
     Fixed,
     Surface { width: f64, depth: f64 },
 }
+/// The straight line along local x that a host offers to clamps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rail {
+    /// First and last clamp position, local x in mm.
+    pub min: f64,
+    pub max: f64,
+    /// Local y and z of the hanging point.
+    pub across: f64,
+    pub up: f64,
+    /// Width of the host in plan, mm, for picking it.
+    pub width: f64,
+}
+
+impl Rail {
+    /// The hanging point at `along`, kept on the rail.
+    pub fn at(&self, along: f64) -> P3 {
+        [along.clamp(self.min, self.max), self.across, self.up]
+    }
+}
+
+/// Everything fixtures and arrays hang on along a line: truss, fly bars and beams. The
+/// one place that knows which kinds these are.
+pub fn rail(kind: &ObjectKind) -> Option<Rail> {
+    Some(match kind {
+        ObjectKind::Truss { profile, length } => {
+            let p = catalog::truss_profile_or_fallback(profile);
+            Rail { min: 0., max: *length, across: 0., up: -p.height / 2., width: p.width }
+        }
+        ObjectKind::Batten { length, .. } => {
+            Rail { min: -length / 2., max: length / 2., across: 0., up: -60., width: 48. }
+        }
+        ObjectKind::Beam { length, width, height, hang, .. } => {
+            let [across, up] = hang.unwrap_or([0., -height / 2.]);
+            Rail { min: 0., max: *length, across, up, width: *width }
+        }
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Mount {
     freedom: Constraint,
+    across: f64,
     height: f64,
 }
 fn pair(child: &Object, host: &Object) -> Option<Mount> {
@@ -22,18 +62,18 @@ fn pair(child: &Object, host: &Object) -> Option<Mount> {
     let array = child.attrs.contains_key(crate::array::ATTR);
     let preset = props::spec(child).map(|(p, _)| p.key);
     let imported = matches!(&child.kind,ObjectKind::Model{parts,..} if !parts.is_empty());
-    let fixed = |height| Some(Mount { freedom: Constraint::Fixed, height });
-    let rail = |min, max, height| Some(Mount { freedom: Constraint::Rail { min, max }, height });
+    let fixed = |height| Some(Mount { freedom: Constraint::Fixed, across: 0., height });
+    let rail = |min, max, height| Some(Mount { freedom: Constraint::Rail { min, max }, across: 0., height });
+    if let Some(r) = self::rail(&host.kind) {
+        let freedom = Constraint::Rail { min: r.min, max: r.max };
+        return (fixture || array).then_some(Mount { freedom, across: r.across, height: r.up });
+    }
     match &host.kind {
-        ObjectKind::Truss { profile, length } if fixture || array => {
-            rail(0., *length, -catalog::truss_profile_or_fallback(profile).height / 2.)
-        }
-        ObjectKind::Batten { length, .. } if fixture || array => rail(-length / 2., length / 2., -60.),
         ObjectKind::Support { height, .. } if fixture || imported || preset.is_some_and(|p| p.starts_with("top")) => {
             fixed(*height)
         }
         ObjectKind::Platform { width, depth, height, .. } if (fixture || preset.is_some() || imported) && !array => {
-            Some(Mount { freedom: Constraint::Surface { width: *width, depth: *depth }, height: *height })
+            Some(Mount { freedom: Constraint::Surface { width: *width, depth: *depth }, across: 0., height: *height })
         }
         _ => {
             let (p, [w, _, h]) = props::spec(host)?;
@@ -95,7 +135,7 @@ impl Mount {
         let offset = geom::placement_to_affine(&p).transform_vector3(socket(o));
         let pt = DVec3::from(p.position) + offset;
         let (x, y) = match self.freedom {
-            Constraint::Rail { min, max } => (pt.x.clamp(min, max), 0.),
+            Constraint::Rail { min, max } => (pt.x.clamp(min, max), self.across),
             Constraint::Fixed => (0., 0.),
             Constraint::Surface { width, depth } => {
                 (pt.x.clamp(-width / 2., width / 2.), pt.y.clamp(-depth / 2., depth / 2.))

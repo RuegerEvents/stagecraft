@@ -68,6 +68,9 @@ pub struct Camera3d {
     pub pitch: f64,
     /// Vertical field of view, degrees.
     pub fov: f64,
+    /// Lens shift of the perspective view: the frame moved [right, up] in the picture
+    /// plane, as a fraction of its height.
+    pub shift: [f64; 2],
     pub projection: Projection,
     /// Where the view was drawn last frame, points.
     pub rect: Rect,
@@ -81,11 +84,29 @@ impl Default for Camera3d {
             distance: 25_000.0,
             yaw,
             pitch,
-            fov: 40.0,
+            fov: DEFAULT_FOV,
+            shift: [0.0; 2],
             projection: Projection::Perspective,
             rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)),
         }
     }
+}
+
+/// Vertical field of view of a new camera, degrees.
+pub const DEFAULT_FOV: f64 = 40.0;
+
+/// Half the height of a 35 mm film frame, mm.
+const HALF_FILM: f64 = 12.0;
+
+/// The focal length (35 mm film) that shows a vertical field of view.
+pub fn focal_length(fov: f64) -> f64 {
+    HALF_FILM / (fov.to_radians() / 2.0).tan()
+}
+
+/// The vertical field of view of a focal length (35 mm film), within what a camera takes.
+pub fn fov_of_focal(mm: f64) -> f64 {
+    let r = stagecraft_core::sheet::FOV_RANGE;
+    (2.0 * (HALF_FILM / mm.max(0.1)).atan().to_degrees()).clamp(*r.start(), *r.end())
 }
 
 pub const MIN_DISTANCE: f64 = 50.0;
@@ -151,7 +172,7 @@ impl Camera3d {
                 DMat4::from_cols(
                     glam::DVec4::new(f / aspect, 0.0, 0.0, 0.0),
                     glam::DVec4::new(0.0, f, 0.0, 0.0),
-                    glam::DVec4::new(0.0, 0.0, 0.0, -1.0),
+                    glam::DVec4::new(2.0 * self.shift[0] / aspect, 2.0 * self.shift[1], 0.0, -1.0),
                     glam::DVec4::new(0.0, 0.0, near, 0.0),
                 )
             }
@@ -185,6 +206,7 @@ impl Camera3d {
         match self.projection {
             Projection::Perspective => {
                 let t = (self.fov.to_radians() / 2.0).tan();
+                let (sx, sy) = (sx + 2.0 * self.shift[0], sy + 2.0 * self.shift[1]);
                 let dir = (-b + r * sx * t + u * sy * t).normalize();
                 Ray { origin: self.eye(), dir }
             }
@@ -207,8 +229,12 @@ impl Camera3d {
             Projection::Perspective => h / ((self.fov.to_radians() / 2.0).tan() * -v.z),
             Projection::Orthographic => h / self.half_height(),
         };
+        let shift = match self.projection {
+            Projection::Perspective => self.shift.map(|s| s * 2.0 * h),
+            Projection::Orthographic => [0.0; 2],
+        };
         let c = self.rect.center();
-        Some(pos2(c.x + (v.x * scale) as f32, c.y - (v.y * scale) as f32))
+        Some(pos2(c.x + (v.x * scale - shift[0]) as f32, c.y - (v.y * scale - shift[1]) as f32))
     }
 
     /// Screen pixels per mm at a world point (for picking detail levels).
@@ -353,6 +379,7 @@ mod tests {
         for projection in [Projection::Perspective, Projection::Orthographic] {
             let mut c = cam();
             c.projection = projection;
+            c.shift = [0.1, -0.3];
             let w = DVec3::new(1200.0, 3400.0, 900.0);
             let s = c.to_screen(w).unwrap();
             let ray = c.ray(s);
@@ -361,9 +388,30 @@ mod tests {
             // The view-projection matrix lands on the same pixel.
             let ndc = c.view_proj(20_000.0).project_point3(w.as_vec3());
             let px = c.rect.center().x + ndc.x * c.rect.width() / 2.0;
-            assert!((px - s.x).abs() < 0.05, "{projection:?}");
+            let py = c.rect.center().y - ndc.y * c.rect.height() / 2.0;
+            assert!((px - s.x).abs() < 0.05 && (py - s.y).abs() < 0.05, "{projection:?}");
             assert!(ndc.z > 0.0 && ndc.z <= 1.0, "reversed depth in range: {}", ndc.z);
         }
+    }
+
+    #[test]
+    fn a_lens_shift_moves_the_picture_and_keeps_uprights_vertical() {
+        let mut c = cam();
+        c.look(DVec3::new(0.0, -10_000.0, 1500.0), DVec3::new(0.0, 0.0, 1500.0));
+        let (foot, head) = (DVec3::new(3000.0, 0.0, 0.0), DVec3::new(3000.0, 0.0, 6000.0));
+        let before = c.to_screen(foot).unwrap();
+        c.shift = [0.0, 0.25];
+        let (a, b) = (c.to_screen(foot).unwrap(), c.to_screen(head).unwrap());
+        assert!((a.y - before.y - 150.0).abs() < 1e-2, "a quarter of 600 points down: {a:?} {before:?}");
+        assert!((a.x - b.x).abs() < 1e-2);
+    }
+
+    #[test]
+    fn focal_length_and_field_of_view_convert() {
+        assert!((focal_length(DEFAULT_FOV) - 32.97).abs() < 0.01);
+        assert!((fov_of_focal(focal_length(70.0)) - 70.0).abs() < 1e-9);
+        assert_eq!(fov_of_focal(1.0), 120.0);
+        assert_eq!(fov_of_focal(500.0), 10.0);
     }
 
     #[test]
