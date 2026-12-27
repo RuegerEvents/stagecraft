@@ -675,9 +675,13 @@ pub fn library(ui: &mut Ui, s: &mut Studio) {
                 let active = matches!(s.ui.library.designs.pending,Some(Pending::Prop(k)) if k==p.key);
                 let (r, cells, ink) = listview::catalog_row(ui, &cols, active, p.name);
                 library_drag::source(&r, Item::Prop(p.key));
-                thumbnail(ui, cells[0], egui::Id::unique(("prop_preview", p.key)), p.category == "Decor", || {
-                    stagecraft_geom::kinds::preset_mesh(p)
-                });
+                crate::thumbnail::show(
+                    ui,
+                    cells[0],
+                    egui::Id::unique(("prop_preview", p.key)),
+                    p.category == "Decor",
+                    || stagecraft_geom::kinds::preset_mesh(p),
+                );
                 listview::cell(ui, cells[1], p.name, ink, false);
                 let [w, d, h] = p.size;
                 if r.on_hover_text(format!("{} · {w} × {d} × {h} mm\n{}", p.name, t("library.drag"))).clicked() {
@@ -697,7 +701,7 @@ pub fn library(ui: &mut Ui, s: &mut Studio) {
                     let active = matches!(s.ui.library.designs.pending,Some(Pending::Array(k)) if k==model.key);
                     let (r, cells, ink) = listview::catalog_row(ui, &cols, active, model.name);
                     library_drag::source(&r, Item::Array(model.key));
-                    thumbnail(ui, cells[0], egui::Id::unique(("array_preview", model.key)), false, || {
+                    crate::thumbnail::show(ui, cells[0], egui::Id::unique(("array_preview", model.key)), false, || {
                         stagecraft_geom::kinds::array::mesh(
                             &stagecraft_core::array::Array::new(model.key, 4, true).unwrap(),
                         )
@@ -721,7 +725,7 @@ pub fn library(ui: &mut Ui, s: &mut Studio) {
                     let active = s.ui.tool == Tool::Truss && s.ui.options.truss_profile == p.name;
                     let (r, cells, ink) = listview::catalog_row(ui, &cols, active, &format!("Truss {}", p.name));
                     library_drag::source(&r, Item::Truss(p.name.clone()));
-                    thumbnail(
+                    crate::thumbnail::show(
                         ui,
                         cells[0],
                         egui::Id::unique(("truss_preview", &p.name, p.width.to_bits())),
@@ -946,60 +950,6 @@ pub fn selection(ui: &mut Ui, s: &mut Studio) {
             let _ = s.run(if row.is_some() { "row.resize" } else { "row.create" }, args);
         }
     });
-}
-
-/// Cache the projected catalog mesh once for each preset. Depth-sort triangles
-/// for a small orthographic thumbnail without opening a second GPU viewport.
-fn thumbnail(ui: &Ui, rect: egui::Rect, key: egui::Id, green: bool, build: impl FnOnce() -> stagecraft_geom::Mesh) {
-    use glam::Vec3;
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let mut mesh = ui.data_mut(|d| {
-        d.get_temp_mut_or_insert_with(key, || {
-            let source = build();
-            let eye = Vec3::new(0.55, -1., 0.42).normalize();
-            let right = Vec3::Z.cross(eye).normalize();
-            let up = eye.cross(right);
-            let mut bounds = egui::Rect::NOTHING;
-            let points: Vec<_> = source
-                .positions
-                .iter()
-                .map(|pos| {
-                    let v = Vec3::from(*pos);
-                    let point = egui::pos2(v.dot(right), -v.dot(up));
-                    bounds.extend_with(point);
-                    (point, v.dot(eye))
-                })
-                .collect();
-            let k = 40. / bounds.width().max(bounds.height()).max(0.01);
-            let mut out = egui::Mesh::default();
-            for ((pt, _), n) in points.iter().zip(&source.normals) {
-                let light = Vec3::from(*n).dot(Vec3::new(-0.3, -0.5, 0.8)).max(0.);
-                let shade = (78. + 135. * light) as u8;
-                let color = if green {
-                    egui::Color32::from_rgb(shade / 2, shade, shade / 2)
-                } else {
-                    egui::Color32::from_rgb(shade, shade + 7, shade + 16)
-                };
-                out.vertices.push(egui::epaint::Vertex {
-                    pos: ((*pt - bounds.center()) * k).to_pos2(),
-                    uv: egui::epaint::WHITE_UV,
-                    color,
-                });
-            }
-            let mut faces = source.indices.as_chunks::<3>().0.to_vec();
-            let depth = |f: &[u32; 3]| f.iter().map(|i| points[*i as usize].1).sum::<f32>();
-            faces.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
-            for face in faces {
-                out.add_triangle(face[0], face[1], face[2]);
-            }
-            out
-        })
-        .clone()
-    });
-    mesh.translate(rect.center().to_vec2());
-    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 fn is_replacement(step: &Value) -> bool {

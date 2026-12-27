@@ -46,6 +46,7 @@ pub mod sketch_ui;
 pub mod state;
 pub mod table;
 pub mod theme;
+mod thumbnail;
 pub mod tools;
 pub mod toolsets;
 pub mod tutorial;

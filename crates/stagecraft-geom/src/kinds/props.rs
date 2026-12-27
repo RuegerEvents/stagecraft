@@ -118,7 +118,8 @@ pub(super) fn mesh(p: &Preset, [width, depth, h]: [f64; 3]) -> Mesh {
             let radius = x.min(y) * 0.055;
             m.set_material(Mat::Metal);
             for a in [-x * 0.88, x * 0.88] {
-                for b in [-y * 0.86, y * 0.86] {
+                // A chair's rear legs carry the back and run up inside it.
+                for b in [-y * 0.86, y * if chair { 0.91 } else { 0.86 }] {
                     let foot = V::new(a, b, 0.);
                     m.tube(foot, foot + z(if chair && b > 0. { h * 0.8 } else { base }), radius, 12);
                 }
