@@ -77,6 +77,9 @@ fn facets(slot: &stagecraft_gdtf::WheelSlot) -> Option<Arc<[Facet]>> {
 
 // Blackbody chromaticities converted to linear display RGB. Interpolate
 // between samples rather than applying a gamma-encoded tint to the light.
+/// Share of linear sRGB primaries in brightness.
+const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+
 fn temperature(k: f32) -> Vec3 {
     const ANCHORS: &[(f32, Vec3)] = &[
         (1800., Vec3::new(1., 0.207, 0.)),
@@ -401,11 +404,12 @@ impl Optics {
     }
 
     pub fn emission(&self, native_k: f32) -> Vec3 {
-        let k = self
-            .ctc
-            .or_else(|| (self.additive.is_none() && self.hsb.is_none() && native_k >= 1000.).then_some(native_k));
+        let native = (self.additive.is_none() && self.hsb.is_none() && native_k >= 1000.).then_some(native_k);
         let shift = |k| temperature(correction::shifted(k, self.mired));
-        let white = shift(k.unwrap_or(correction::DAYLIGHT));
+        // Lumens are rated in the lamp's own white: a tungsten lamp is not dimmer for being
+        // warm. Filters and corrections do take light from there.
+        let rated = native.map_or(1., |k| temperature(k).dot(LUMINANCE));
+        let white = shift(self.ctc.or(native).unwrap_or(correction::DAYLIGHT)) / rated;
         let color = if let Some(mix) = self.rgb_mix {
             (white * self.filter).lerp(self.color() * shift(correction::DAYLIGHT), mix)
         } else {
@@ -522,5 +526,13 @@ mod tests {
         let mut warm = Optics::default();
         warm.apply("CTC", 3200., None, 0);
         assert!(warm.emission(6000.).x > warm.emission(6000.).z);
+        // The rated lumens arrive in any native white; a filter takes its part.
+        let mut lamp = Optics::default();
+        for k in [3200., 5600., 6500., 8000.] {
+            assert!((lamp.emission(k).dot(LUMINANCE) - 1.).abs() < 1e-5, "{k}");
+        }
+        assert!(lamp.emission(3200.).x > 2. * lamp.emission(3200.).z);
+        lamp.apply("ColorSub_Y", 1., None, 0);
+        assert!(lamp.emission(6500.).dot(LUMINANCE) < 0.95);
     }
 }

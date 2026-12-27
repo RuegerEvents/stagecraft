@@ -298,6 +298,20 @@ fn preview_flux(gdtf: &Gdtf, mesh: &FixtureMesh, warnings: &mut Vec<String>) -> 
     let mut known = 0.;
     let mut power = 0.;
     let beams = mesh.beams();
+    let cells: Vec<_> = beams
+        .iter()
+        .filter_map(|&i| match &mesh.parts[i].instance.kind {
+            GeometryKind::Beam(b) if b.beam_type != "None" => Some((b.luminous_flux_lm, b.power_consumption_w)),
+            _ => None,
+        })
+        .collect();
+    // Others give the output of the whole head to each of its cells. Real heads stay well
+    // below 100 lm/W behind their optics.
+    let whole =
+        cells.len() > 1 && cells.iter().all(|c| c.0 == cells[0].0 && c.0 != 10_000. && c.1 > 0. && c.0 > 100. * c.1);
+    if whole {
+        warnings.push(format!("Shared {} lm between {} cells that each declare it.", cells[0].0, cells.len()));
+    }
     for &i in &beams {
         let part = &mesh.parts[i].instance;
         let GeometryKind::Beam(b) = &part.kind else { continue };
@@ -320,7 +334,8 @@ fn preview_flux(gdtf: &Gdtf, mesh: &FixtureMesh, warnings: &mut Vec<String>) -> 
             placeholders += 1;
         }
         if explicit("LuminousFlux") && !placeholder {
-            flux[i] = b.luminous_flux_lm.max(0.);
+            flux[i] = b.luminous_flux_lm.max(0.)
+                / if whole && explicit("PowerConsumption") { cells.len() as f32 } else { 1. };
             known += flux[i];
         } else {
             missing.push(i);

@@ -116,7 +116,7 @@ fn low_power_cells_ignore_placeholder_flux_but_keep_explicit_measurements() {
     }
     let mut g = Gdtf::from_bytes(include_bytes!("../../../testdata/gdtf/StageCraft Demo@Pixel Bar 8.gdtf")).unwrap();
     g.fixture.physical.power_consumption.clear();
-    for (declared, expected) in [(10000., 400.), (650., 650.), (0., 0.)] {
+    for (declared, expected) in [(10000., 400.), (650., 650.), (1750., 1750. / 8.), (0., 0.)] {
         configure(&mut g.fixture.geometries, declared);
         let r = Runtime::new(&g, "Split").unwrap();
         let frame = r.defaults();
