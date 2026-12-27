@@ -25,7 +25,8 @@ fn metadata_and_physical() {
     assert!(g.thumbnail_png().is_some());
     assert!(g.model_svg("Base", SvgView::Top).is_some());
     assert!(g.model_svg("Base", SvgView::Side).is_none());
-    assert_eq!(g.plan_svgs(None).len(), 1);
+    let plan: Vec<_> = g.plan_svgs(None).into_iter().map(|(model, ..)| model).collect();
+    assert_eq!(plan, ["Head", "Base"], "from the lowest part to the highest");
 }
 
 #[test]

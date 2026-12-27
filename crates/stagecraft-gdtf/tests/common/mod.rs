@@ -221,5 +221,6 @@ pub fn moving_head() -> Vec<u8> {
         ("models/3ds/base.3ds", &base),
         ("models/gltf/head.glb", &head),
         ("models/svg/base.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+        ("models/svg/head.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
     ])
 }

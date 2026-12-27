@@ -150,8 +150,9 @@ impl Gdtf {
         self.archive.resource(view.folder(), file, &["svg"]).map(|(_, b)| b)
     }
 
-    /// Top-view SVGs of all models used by the mode's (or first) geometry tree, in
-    /// tree order, with each geometry's transform in mm. Empty when there are none.
+    /// Top-view SVGs of all models used by the mode's (or first) geometry tree, with each
+    /// geometry's transform in mm; lowest first, so what is seen from above covers the
+    /// rest when they are drawn in turn. Empty when there are none.
     pub fn plan_svgs(&self, mode: Option<&str>) -> Vec<(String, glam::Mat4, &[u8])> {
         let mut out = Vec::new();
         for inst in mesh::instances(&self.fixture, mode) {
@@ -161,6 +162,7 @@ impl Gdtf {
                 out.push((model.clone(), inst.world, svg));
             }
         }
+        out.sort_by(|a, b| a.1.w_axis.z.total_cmp(&b.1.w_axis.z));
         out
     }
 
