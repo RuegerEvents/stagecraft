@@ -15,6 +15,7 @@
 //! placed unrotated in MVR), z up. A GDTF fixture is drawn hanging, so its beams
 //! point to −z. This is the MVR fixture-local frame.
 
+mod aim;
 mod archive;
 pub mod dmx;
 pub mod mesh;
@@ -29,6 +30,7 @@ pub mod share;
 
 use std::fmt;
 
+pub use aim::{Aim, Reach};
 pub use archive::Archive;
 pub use dmx::{PatchedChannel, ResolvedMode};
 pub use mesh::{FixtureMesh, Lod, Mesh, MeshPart};

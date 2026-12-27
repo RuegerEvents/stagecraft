@@ -16,6 +16,7 @@ pub mod lift;
 pub mod load;
 pub mod model;
 pub mod model_file;
+pub mod mounting;
 pub mod mounts;
 pub mod mvr;
 pub mod patch;

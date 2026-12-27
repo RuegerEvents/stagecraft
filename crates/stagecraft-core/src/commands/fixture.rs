@@ -1,8 +1,10 @@
 //! Fixtures, the GDTF library, plan symbols and the DMX patch.
 
 use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 
+use glam::DVec3;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,8 +14,10 @@ use super::{ensure_exists, object};
 use crate::command::{CmdError, CmdResult, Kind, Registry};
 use crate::engine::Ctx;
 use crate::fixture_type::{self, FixtureType, SYMBOLS};
-use crate::model::{Document, Id, ObjectKind, P3, Placement, format_address, parse_address};
+use crate::model::{Aim, Document, Id, ObjectKind, P3, Placement, format_address, parse_address};
+use crate::mounting::{self, Mounting};
 use crate::patch;
+use stagecraft_gdtf::{Gdtf, Lod, Reach};
 
 pub(super) fn register(r: &mut Registry) {
     r.add(
@@ -22,7 +26,24 @@ pub(super) fn register(r: &mut Registry) {
         "Create a fixture of a GDTF type and mode, optionally hung on a parent",
         create,
     );
-    r.add("fixture.update", Kind::Edit, "Change FID, CID, type, mode, address(es) or weight of one fixture", update);
+    r.add(
+        "fixture.update",
+        Kind::Edit,
+        "Change FID, CID, type, mode, address(es), weight, pan or tilt of one fixture",
+        update,
+    );
+    r.add(
+        "fixture.aim",
+        Kind::Edit,
+        "Turn fixtures so their beams hit a point; reports pan and tilt (set them directly with fixture.update)",
+        aim_at,
+    );
+    r.add(
+        "fixture.orient",
+        Kind::Edit,
+        "Mount fixtures hanging, standing, sideways or at any angle; a turned head keeps lighting the same point",
+        orient,
+    );
     r.add("fixture.number", Kind::Edit, "Give fixtures consecutive FIDs in the given order", number);
     r.add(
         "fixture.set_type",
@@ -134,6 +155,11 @@ fn pick_mode(t: &FixtureType, want: Option<&str>, keep: Option<&str>) -> Result<
 struct CreateArgs {
     /// Mechanical beam angle in degrees, within the type's manual zoom range.
     manual_zoom_deg: Option<f64>,
+    /// Turn of the yoke about the vertical, degrees. 0 is the GDTF's own pose.
+    pan_deg: Option<f64>,
+    /// Tilt of the head, degrees: 0 = beam straight down, negative towards the
+    /// fixture's local -y, positive towards +y.
+    tilt_deg: Option<f64>,
     #[serde(flatten)]
     common: Common,
     /// mm, relative to the parent or layer. The origin is the hanging point; the
@@ -165,6 +191,15 @@ struct CreateArgs {
     /// Runs on a battery (no mains connection, no connected load). Default: as the
     /// type says.
     battery: Option<bool>,
+}
+
+/// `now` with the given angles replaced.
+fn turned(now: Aim, pan: Option<f64>, tilt: Option<f64>) -> Result<Aim, CmdError> {
+    let aim = Aim { pan: pan.unwrap_or(now.pan), tilt: tilt.unwrap_or(now.tilt) };
+    if !(aim.pan.abs() <= 720.0 && aim.tilt.abs() <= 360.0) {
+        return Err(CmdError::invalid_args("pan_deg must be within ±720 and tilt_deg within ±360 degrees"));
+    }
+    Ok(aim)
 }
 
 fn check_zoom(doc: &Document, key: Option<&str>, angle: Option<f64>) -> Result<(), CmdError> {
@@ -210,6 +245,7 @@ fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
     check_zoom(doc, gdtf.as_deref(), a.manual_zoom_deg)?;
     let kind = ObjectKind::Fixture {
         manual_zoom_deg: a.manual_zoom_deg,
+        aim: turned(Aim::default(), a.pan_deg, a.tilt_deg)?,
         fid: a.fid,
         cid: a.cid,
         gdtf,
@@ -233,6 +269,11 @@ fn create(ctx: &mut Ctx, a: CreateArgs) -> CmdResult {
 struct UpdateArgs {
     /// Mechanical beam angle in degrees, within the type's manual zoom range.
     manual_zoom_deg: Option<f64>,
+    /// Turn of the yoke about the vertical, degrees. 0 is the GDTF's own pose.
+    pan_deg: Option<f64>,
+    /// Tilt of the head, degrees: 0 = beam straight down, negative towards the
+    /// fixture's local -y, positive towards +y.
+    tilt_deg: Option<f64>,
     /// Apply a type or mode change to the same device in all design options. Default false.
     #[serde(default)]
     all_variants: bool,
@@ -289,6 +330,10 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
         ObjectKind::Fixture { gdtf, .. } => gdtf.clone(),
         _ => None,
     };
+    let new_aim = match &o.kind {
+        ObjectKind::Fixture { aim, .. } => turned(*aim, a.pan_deg, a.tilt_deg)?,
+        _ => Aim::default(),
+    };
     check_zoom(ctx.doc(), a.gdtf.as_deref().or(current_type.as_deref()), a.manual_zoom_deg)?;
     if a.gdtf.is_some() || a.mode.is_some() {
         let key = a.gdtf.clone().or(current_type);
@@ -323,11 +368,13 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
         power_w,
         battery,
         manual_zoom_deg,
+        aim,
         ..
     } = &mut o.kind
     else {
         unreachable!()
     };
+    *aim = new_aim;
     if a.manual_zoom_deg.is_some() {
         *manual_zoom_deg = a.manual_zoom_deg;
     }
@@ -363,7 +410,7 @@ fn update(ctx: &mut Ctx, a: UpdateArgs) -> CmdResult {
 /// What commands report about one fixture.
 fn fixture_json(doc: &Document, id: Id) -> Value {
     let o = &doc.objects[&id];
-    let ObjectKind::Fixture { fid, cid, gdtf, mode, address, weight_kg, power_w, battery, .. } = &o.kind else {
+    let ObjectKind::Fixture { fid, cid, gdtf, mode, address, weight_kg, power_w, battery, aim, .. } = &o.kind else {
         return json!({});
     };
     let problems = patch::conflicts(doc).remove(&id).unwrap_or_default();
@@ -372,6 +419,8 @@ fn fixture_json(doc: &Document, id: Id) -> Value {
         "address": address.map(format_address),
         "addresses": patch::address_text(o),
         "manual_zoom_deg": patch::manual_zoom(doc,o).map(|z|z.beam),
+        "pan_deg": aim.pan,
+        "tilt_deg": aim.tilt,
         "footprint": patch::footprint(doc, o),
         "weight_kg": weight_kg,
         "power": crate::power::of(doc, o),
@@ -447,6 +496,165 @@ fn set_type(ctx: &mut Ctx, a: SetTypeArgs) -> CmdResult {
     let conflicts = patch::conflicts(doc);
     let hit: Vec<&Id> = ids.iter().filter(|id| conflicts.contains_key(id)).collect();
     Ok(json!({ "changed": ids.len(), "conflicts": hit }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AimArgs {
+    /// Fixtures to turn. Default: the selection.
+    #[serde(default)]
+    ids: Vec<Id>,
+    /// The point to light, world mm.
+    target: P3,
+}
+
+/// The parsed meshes of fixture types and which way their heads may turn.
+#[derive(Default)]
+struct Lamps(std::collections::HashMap<(String, Option<String>), (stagecraft_gdtf::FixtureMesh, Reach)>);
+
+impl Lamps {
+    fn of(&mut self, doc: &Document, id: Id) -> Result<&(stagecraft_gdtf::FixtureMesh, Reach), CmdError> {
+        let o = object(doc, id)?;
+        let ObjectKind::Fixture { gdtf, mode, .. } = &o.kind else {
+            return Err(CmdError::invalid(format!("{id} is not a fixture")));
+        };
+        let t = gdtf
+            .as_deref()
+            .and_then(|k| doc.fixture_types.get(k))
+            .ok_or_else(|| CmdError::invalid(format!("{} has no fixture type to turn", o.name)))?;
+        let mode = t.mode_or_first(mode.as_deref()).map(|m| m.name.clone());
+        Ok(match self.0.entry((t.key.clone(), mode.clone())) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let g = doc
+                    .assets
+                    .get(&t.asset)
+                    .and_then(|x| Gdtf::from_bytes(x.data.as_slice()).ok())
+                    .ok_or_else(|| CmdError::invalid(format!("the GDTF of {} is not readable", t.key)))?;
+                let remote = g.resolve_modes().iter().any(|m| m.channels.iter().any(|c| c.attribute == "Tilt"));
+                let reach = if remote { Reach::Nearest } else { Reach::Upright };
+                e.insert((g.mesh(mode.as_deref(), Lod::Low), reach))
+            }
+        })
+    }
+
+    /// Pan and tilt that light `target` (world mm), and by how many degrees they miss.
+    fn aim(&mut self, doc: &Document, id: Id, target: DVec3) -> Result<(Aim, f64), CmdError> {
+        let (mesh, reach) = self.of(doc, id)?;
+        let world = crate::geom::world(doc, id).ok_or_else(|| CmdError::not_found("object", id))?;
+        let (aim, off) = mesh.aim_at(world.inverse().transform_point3(target).as_vec3(), *reach).ok_or_else(|| {
+            CmdError::invalid(format!("{} has no beam, or the target is in its lens", doc.objects[&id].name))
+        })?;
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        Ok((Aim { pan: round(aim.pan_deg), tilt: round(aim.tilt_deg) }, round(off)))
+    }
+}
+
+fn aim_of(doc: &Document, id: Id) -> Aim {
+    match &doc.objects[&id].kind {
+        ObjectKind::Fixture { aim, .. } => *aim,
+        _ => Aim::default(),
+    }
+}
+
+fn set_aim(doc: &mut Document, id: Id, new: Aim) {
+    if let ObjectKind::Fixture { aim, .. } = &mut doc.objects.get_mut(&id).expect("checked").kind {
+        *aim = new;
+    }
+}
+
+fn aim_at(ctx: &mut Ctx, a: AimArgs) -> CmdResult {
+    let ids = if a.ids.is_empty() { ctx.selection().to_vec() } else { a.ids };
+    ensure_exists(ctx.doc(), &ids)?;
+    if ids.is_empty() || !a.target.iter().all(|v| v.is_finite()) {
+        return Err(CmdError::invalid_args("give fixtures (or select some) and a target [x, y, z]"));
+    }
+    let mut lamps = Lamps::default();
+    let mut list = Vec::new();
+    for id in ids {
+        let (aim, off) = lamps.aim(ctx.doc(), id, a.target.into())?;
+        set_aim(ctx.doc_mut(), id, aim);
+        list.push(json!({ "id": id, "pan_deg": aim.pan, "tilt_deg": aim.tilt, "off_deg": off }));
+    }
+    Ok(json!({ "fixtures": list }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OrientArgs {
+    /// Fixtures to mount. Default: the selection.
+    #[serde(default)]
+    ids: Vec<Id>,
+    /// Keeps each fixture's heading. For `free` give `rotation` instead.
+    mounting: Option<Mounting>,
+    /// World rotation of the base, degrees about x, y, z (Rz · Ry · Rx).
+    rotation: Option<P3>,
+    /// Work out pan and tilt again so a turned head lights the same point. Heads in
+    /// their rest position (0/0) always follow the base. Default true.
+    #[serde(default = "yes")]
+    keep_light: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn orient(ctx: &mut Ctx, a: OrientArgs) -> CmdResult {
+    /// How far along the beam the point lies that stays lit, mm.
+    const THROW: f64 = 10_000.0;
+    let ids = if a.ids.is_empty() { ctx.selection().to_vec() } else { a.ids };
+    ensure_exists(ctx.doc(), &ids)?;
+    super::annotate::ensure_unlocked(ctx.doc(), &ids)?;
+    let wanted = match (a.mounting, a.rotation) {
+        (Some(Mounting::Free), None) | (None, None) | (Some(_), Some(_)) => None,
+        (_, Some(r)) if !r.iter().all(|v| v.is_finite()) => None,
+        (m, r) => Some((m, r)),
+    };
+    let Some((mounting, rotation)) = wanted.filter(|_| !ids.is_empty()) else {
+        return Err(CmdError::invalid_args(
+            "give fixtures and either mounting (hanging, standing, sideways) or rotation",
+        ));
+    };
+    let mut lamps = Lamps::default();
+    let mut list = Vec::new();
+    for id in ids {
+        let doc = ctx.doc();
+        let o = &doc.objects[&id];
+        if !matches!(o.kind, ObjectKind::Fixture { .. }) {
+            return Err(CmdError::invalid(format!("{id} is not a fixture")));
+        }
+        let world = crate::geom::world(doc, id).ok_or_else(|| CmdError::not_found("object", id))?;
+        let aim = aim_of(doc, id);
+        let lit = if a.keep_light && !aim.is_rest() {
+            let beam = lamps.of(doc, id)?.0.aimed_beam(aim.into());
+            beam.map(|(p, d)| world.transform_point3(p.as_dvec3()) + world.transform_vector3(d.as_dvec3()) * THROW)
+        } else {
+            None
+        };
+        let rotation = rotation
+            .or_else(|| mounting.and_then(|m| mounting::rotation(m, mounting::heading(&world))))
+            .expect("one of both");
+        let target = crate::geom::placement_to_affine(&Placement { position: world.translation.into(), rotation });
+        let local = crate::geom::local_for_world(doc, &target, o.parent, o.layer);
+        let next = crate::mounts::constrain(doc, id, local, true);
+        ctx.doc_mut().objects.get_mut(&id).expect("checked").placement = next;
+        let doc = ctx.doc();
+        let now = crate::geom::world(doc, id).expect("exists");
+        if !now.matrix3.abs_diff_eq(target.matrix3, 1e-4) {
+            return Err(CmdError::invalid(format!(
+                "{} is held by its mount; detach it to turn the base",
+                doc.objects[&id].name
+            )));
+        }
+        if let Some(point) = lit {
+            let (aim, _) = lamps.aim(doc, id, point)?;
+            set_aim(ctx.doc_mut(), id, aim);
+        }
+        let aim = aim_of(ctx.doc(), id);
+        list.push(json!({
+            "id": id, "mounting": mounting::of(&now), "heading_deg": mounting::heading(&now),
+            "pan_deg": aim.pan, "tilt_deg": aim.tilt,
+        }));
+    }
+    Ok(json!({ "fixtures": list }))
 }
 
 #[derive(Deserialize, JsonSchema)]

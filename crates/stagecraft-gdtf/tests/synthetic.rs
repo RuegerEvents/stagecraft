@@ -1,7 +1,7 @@
 mod common;
 
 use glam::{Mat4, Vec3};
-use stagecraft_gdtf::{Gdtf, GdtfError, GeometryKind, Lod, PrimitiveType, SvgView, silhouette};
+use stagecraft_gdtf::{Aim, Gdtf, GdtfError, GeometryKind, Lod, PrimitiveType, Reach, SvgView, silhouette};
 
 fn head() -> Gdtf {
     Gdtf::from_bytes(&common::moving_head()).expect("parses")
@@ -185,4 +185,56 @@ fn dtd_entities_are_not_expanded() {
     let g = Gdtf::from_bytes(&common::zip(&[("description.xml", xml)])).unwrap();
     assert_eq!(g.fixture.name, "");
     assert_eq!(g.fixture.manufacturer, "M");
+}
+
+#[test]
+fn aiming_a_moving_head() {
+    let mut m = head().mesh(None, Lod::Low);
+    let (pan, tilt) = m.aim_axes();
+    assert_eq!(m.parts[pan.unwrap()].instance.name, "Yoke");
+    assert_eq!(m.parts[tilt.unwrap()].instance.name, "Head");
+    // Negative tilt goes to -y; pan then swings that to +x.
+    let (_, d) = m.aimed_beam(Aim { pan_deg: 0.0, tilt_deg: -90.0 }).unwrap();
+    assert!(d.distance(Vec3::NEG_Y) < 1e-4, "{d}");
+    let (_, d) = m.aimed_beam(Aim { pan_deg: 90.0, tilt_deg: -90.0 }).unwrap();
+    assert!(d.distance(Vec3::X) < 1e-4, "{d}");
+    // As drawn, then with the head turned in the yoke, as some manufacturers have it.
+    for turn in [0.0f32, 90.0, -35.0] {
+        m.parts[tilt.unwrap()].instance.local *= Mat4::from_rotation_z(turn.to_radians());
+        for target in
+            [[1000.0, 4000.0, -3000.0], [-2500.0, -500.0, -1500.0], [300.0, 0.0, -800.0], [0.0, -2000.0, 1500.0]]
+        {
+            for reach in [Reach::Nearest, Reach::Upright] {
+                let (aim, off) = m.aim_at(target.into(), reach).unwrap();
+                assert!(off < 0.05, "{target:?} {reach:?}: {aim:?} misses by {off}");
+                match reach {
+                    Reach::Nearest => assert!(aim.pan_deg.abs() <= 90.01, "{aim:?}"),
+                    Reach::Upright => assert!(aim.tilt_deg <= 0.0, "{aim:?}"),
+                }
+            }
+        }
+    }
+    let (aim, off) = m.aim_at(Vec3::new(0.0, 0.0, -5000.0), Reach::Nearest).unwrap();
+    assert!(off < 0.05 && aim.tilt_deg.abs() < 0.01, "{aim:?}");
+}
+
+#[test]
+fn a_lamp_without_axes_turns_on_its_hanging_point() {
+    let spec = stagecraft_gdtf::placeholder::Placeholder {
+        manufacturer: "Demo".into(),
+        name: "Lamp".into(),
+        long_name: "Lamp".into(),
+        description: String::new(),
+        fixture_type_id: "11111111-2222-3333-4444-555555555556".into(),
+        size_m: [0.3, 0.3, 0.4],
+        weight_kg: None,
+        power_w: None,
+        beam_angle: 20.0,
+        modes: vec![("1 ch".into(), 1)],
+    };
+    let bytes = stagecraft_gdtf::placeholder::write(&spec);
+    let m = Gdtf::from_bytes(&bytes).unwrap().mesh(None, Lod::Low);
+    assert_eq!(m.aim_axes(), (None, None));
+    let (_, off) = m.aim_at(Vec3::new(2000.0, 1000.0, -3000.0), Reach::Upright).unwrap();
+    assert!(off < 0.05, "{off}");
 }

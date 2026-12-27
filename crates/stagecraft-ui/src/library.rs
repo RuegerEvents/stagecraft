@@ -322,6 +322,7 @@ fn sample(key: &str) -> Object {
             power_w: None,
             battery: None,
             manual_zoom_deg: None,
+            aim: Default::default(),
         },
         style: Default::default(),
         attrs: Default::default(),

@@ -16,7 +16,7 @@ use glam::{DVec3, Mat4, Vec3};
 use stagecraft_core::fixture_type::{FixtureType, symbol_svg};
 use stagecraft_core::model::P2;
 use stagecraft_core::{Document, Object, ObjectKind};
-use stagecraft_gdtf::{Gdtf, GeometryKind};
+use stagecraft_gdtf::{Aim, Gdtf, GeometryKind};
 
 use crate::{FillClass, LineClass, Lod, MaterialClass, Mesh};
 
@@ -47,12 +47,23 @@ pub struct Symbol {
 /// Extreme points per mesh part, see [`outline_points`].
 pub type Outline = Arc<Vec<Vec<Vec3>>>;
 
+/// Pan and tilt as a cache key.
+type Turn = [u64; 2];
+/// Asset, mode, assigned symbol and turn.
+type SymbolKey = (String, String, Option<String>, Turn);
+
+fn aim_of(obj: &Object) -> (Aim, Turn) {
+    let ObjectKind::Fixture { aim, .. } = &obj.kind else { return Default::default() };
+    // + 0.0: no second entry for a negative zero.
+    ((*aim).into(), [(aim.pan + 0.0).to_bits(), (aim.tilt + 0.0).to_bits()])
+}
+
 #[derive(Default)]
 struct Cache {
     gdtf: HashMap<String, Option<Arc<Gdtf>>>,
-    meshes: HashMap<(String, String, Lod), Arc<Mesh>>,
-    symbols: HashMap<(String, String, Option<String>), Option<Arc<Symbol>>>,
-    outlines: HashMap<(String, String), Option<Outline>>,
+    meshes: HashMap<(String, String, Lod, Turn), Arc<Mesh>>,
+    symbols: HashMap<SymbolKey, Option<Arc<Symbol>>>,
+    outlines: HashMap<(String, String, Turn), Option<Outline>>,
 }
 
 fn cache() -> &'static Mutex<Cache> {
@@ -86,31 +97,32 @@ pub fn parsed(doc: &Document, t: &FixtureType) -> Option<Arc<Gdtf>> {
 }
 
 /// The fixture's mesh in its local frame (hanging point at the origin, body below,
-/// pan/tilt in the neutral pose), or `None` without a usable GDTF.
+/// turned by its pan and tilt), or `None` without a usable GDTF.
 pub fn fixture_mesh(doc: &Document, obj: &Object, lod: Lod) -> Option<Arc<Mesh>> {
     let (t, mode) = type_of(doc, obj)?;
-    let key = (t.asset.clone(), mode.clone(), lod);
+    let (aim, turn) = aim_of(obj);
+    let key = (t.asset.clone(), mode.clone(), lod, turn);
     if let Some(m) = cache().lock().ok()?.meshes.get(&key) {
         return Some(m.clone());
     }
     let g = parsed(doc, t)?;
-    let m = Arc::new(build_mesh(&g, &mode, lod));
+    let m = Arc::new(build_mesh(&g, &mode, lod, aim));
     let mut c = cache().lock().ok()?;
     if c.meshes.len() > MAX_ENTRIES {
         c.meshes.clear();
     }
-    c.meshes.insert(key, m.clone());
-    Some(m)
+    // Another thread may have built it meanwhile: everybody shares the first.
+    Some(c.meshes.entry(key).or_insert(m).clone())
 }
 
-fn build_mesh(g: &Gdtf, mode: &str, lod: Lod) -> Mesh {
+fn build_mesh(g: &Gdtf, mode: &str, lod: Lod, aim: Aim) -> Mesh {
     let mode = (!mode.is_empty()).then_some(mode);
     let glod = match lod {
         Lod::Full => stagecraft_gdtf::Lod::Default,
         Lod::Simple | Lod::Box => stagecraft_gdtf::Lod::Low,
     };
     let fm = g.mesh(mode, glod);
-    let ts = fm.posed_transforms(&|_, _| Mat4::IDENTITY);
+    let ts = fm.aimed_transforms(aim);
     let mut out = Mesh::empty();
     // Bodies first, then lenses, so there are two material runs.
     for lens in [false, true] {
@@ -157,14 +169,25 @@ pub(crate) fn append(out: &mut Mesh, m: &stagecraft_gdtf::Mesh, t: Mat4) {
     }
 }
 
-/// The plan symbol of a fixture with a type, in local mm.
+/// The plan symbol of a fixture with a type, in local mm. A turned lamp shows its
+/// silhouette, as flat drawings of its parts cannot be tilted; an assigned symbol stays
+/// as it is.
 pub fn symbol(doc: &Document, obj: &Object) -> Option<Arc<Symbol>> {
+    symbol_turned(doc, obj, aim_of(obj))
+}
+
+/// The plan symbol of a fixture's type for lists and legends, whichever way it is turned.
+pub fn type_symbol(doc: &Document, obj: &Object) -> Option<Arc<Symbol>> {
+    symbol_turned(doc, obj, Default::default())
+}
+
+fn symbol_turned(doc: &Document, obj: &Object, (aim, turn): (Aim, Turn)) -> Option<Arc<Symbol>> {
     let (t, mode) = type_of(doc, obj)?;
-    let key = (t.asset.clone(), mode.clone(), t.symbol.clone());
+    let key = (t.asset.clone(), mode.clone(), t.symbol.clone(), turn);
     if let Some(s) = cache().lock().ok()?.symbols.get(&key) {
         return s.clone();
     }
-    let s = build_symbol(doc, t, &mode).map(Arc::new);
+    let s = build_symbol(doc, t, &mode, aim).map(Arc::new);
     let mut c = cache().lock().ok()?;
     if c.symbols.len() > MAX_ENTRIES {
         c.symbols.clear();
@@ -173,7 +196,7 @@ pub fn symbol(doc: &Document, obj: &Object) -> Option<Arc<Symbol>> {
     s
 }
 
-fn build_symbol(doc: &Document, t: &FixtureType, mode: &str) -> Option<Symbol> {
+fn build_symbol(doc: &Document, t: &FixtureType, mode: &str, aim: Aim) -> Option<Symbol> {
     if let Some(svg) = t.symbol.as_deref().and_then(symbol_svg)
         && let Some(prims) = library_symbol(svg, t.size_mm)
     {
@@ -181,12 +204,12 @@ fn build_symbol(doc: &Document, t: &FixtureType, mode: &str) -> Option<Symbol> {
     }
     let g = parsed(doc, t)?;
     let mode = (!mode.is_empty()).then_some(mode);
-    let own = gdtf_svg_symbol(&g, mode);
+    let own = if aim == Aim::default() { gdtf_svg_symbol(&g, mode) } else { Vec::new() };
     if !own.is_empty() {
         return finish(own, SymbolSource::GdtfSvg);
     }
     let fm = g.mesh(mode, stagecraft_gdtf::Lod::Low);
-    let sil = stagecraft_gdtf::silhouette::silhouette(&fm);
+    let sil = stagecraft_gdtf::silhouette::silhouette_with(&fm, &fm.aimed_transforms(aim));
     let pts = |v: &[[f32; 2]]| v.iter().map(|p| [p[0] as f64, p[1] as f64]).collect::<Vec<P2>>();
     let mut prims = Vec::new();
     if sil.hull.len() >= 3 {
@@ -275,19 +298,20 @@ fn gdtf_svg_symbol(g: &Gdtf, mode: Option<&str>) -> Vec<LocalPrim> {
     out
 }
 
-/// Extreme points per mesh part (fixture frame, neutral pose, mm): the points
+/// Extreme points per mesh part (fixture frame, turned by pan and tilt, mm): the points
 /// furthest along 66 directions, which outline the part's convex hull from any
 /// side. The plan projects them through the fixture's full world transform, so a
 /// tilted fixture shows its real top view.
 pub fn outline_points(doc: &Document, obj: &Object) -> Option<Outline> {
     let (t, mode) = type_of(doc, obj)?;
-    let key = (t.asset.clone(), mode.clone());
+    let (aim, turn) = aim_of(obj);
+    let key = (t.asset.clone(), mode.clone(), turn);
     if let Some(o) = cache().lock().ok()?.outlines.get(&key) {
         return o.clone();
     }
     let out = parsed(doc, t).map(|g| {
         let fm = g.mesh((!mode.is_empty()).then_some(mode.as_str()), stagecraft_gdtf::Lod::Low);
-        let ts = fm.posed_transforms(&|_, _| Mat4::IDENTITY);
+        let ts = fm.aimed_transforms(aim);
         let dirs = directions();
         let parts: Vec<Vec<Vec3>> = fm
             .parts

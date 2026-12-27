@@ -93,6 +93,7 @@ struct Report {
 
 struct Importer<'m> {
     zooms: BTreeMap<Uuid, mvr::optics::ManualZoom>,
+    aims: BTreeMap<Uuid, [f64; 2]>,
     mvr: &'m mvr::Mvr,
     gdtf_keys: HashMap<String, Option<String>>,
     class_tags: HashMap<Uuid, Id>,
@@ -469,6 +470,7 @@ impl<'m> Importer<'m> {
             power_w: None,
             battery: None,
             manual_zoom_deg: self.zooms.get(&mo.uuid).map(|z| z.beam),
+            aim: self.aims.get(&mo.uuid).map_or_else(Default::default, |&[pan, tilt]| crate::model::Aim { pan, tilt }),
         };
         o
     }
@@ -553,6 +555,7 @@ pub fn import(ctx: &mut Ctx, bytes: &[u8], opts: &ImportOptions) -> Result<Value
     let stats = imp.mvr.scene.stats();
     let mut im = Importer {
         zooms: imp.mvr.scene.manual_zooms(),
+        aims: imp.mvr.scene.aims(),
         mvr: &imp.mvr,
         gdtf_keys: HashMap::new(),
         class_tags: HashMap::new(),
@@ -806,6 +809,11 @@ pub fn export(doc: &Document) -> Result<(Vec<u8>, Value), CmdError> {
     let mut scene = mvr::Scene::default();
     let zooms = doc.objects.values().filter_map(|o| Some((o.id, crate::patch::manual_zoom(doc, o)?))).collect();
     scene.set_manual_zooms(&zooms);
+    let aims = doc.objects.values().filter_map(|o| match &o.kind {
+        ObjectKind::Fixture { aim, .. } if !aim.is_rest() => Some((o.id, [aim.pan, aim.tilt])),
+        _ => None,
+    });
+    scene.set_aims(&aims.collect());
     for t in doc.tags.values() {
         scene.aux.classes.push(mvr::Class { uuid: t.id, name: t.name.clone() });
     }

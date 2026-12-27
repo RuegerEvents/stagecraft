@@ -483,6 +483,8 @@ pub static META: &[Meta] = &[
     m("fixture.create", Lighting, "fixture"),
     m("fixture.update", Lighting, "fixture").one(FIX),
     m("fixture.set_type", Lighting, "fixture").sel(FIX).need(Need::FixtureTypes),
+    m("fixture.aim", Lighting, "crosshair").sel(FIX),
+    m("fixture.orient", Lighting, "rotate").sel(FIX),
     m("fixture.number", Lighting, "hash").sel(FIX),
     m("patch.auto", Lighting, "wand-sparkles").on(FIX).need(Need::Fixtures),
     m("patch.check", Lighting, "triangle-alert").need(Need::Fixtures),

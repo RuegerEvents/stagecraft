@@ -15,6 +15,27 @@ pub type P2 = [f64; 2];
 /// A point in space, mm.
 pub type P3 = [f64; 3];
 
+/// Pan and tilt of a fixture, degrees; 0/0 is the pose its GDTF is drawn in, beam
+/// straight down ([`stagecraft_gdtf::Aim`] has the directions).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Aim {
+    pub pan: f64,
+    pub tilt: f64,
+}
+
+impl Aim {
+    pub fn is_rest(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl From<Aim> for stagecraft_gdtf::Aim {
+    fn from(a: Aim) -> Self {
+        Self { pan_deg: a.pan, tilt_deg: a.tilt }
+    }
+}
+
 /// File format version written into every `.stagecraft`.
 ///
 /// 1: block 1–7 documents. 2: embedded assets (`assets/` in the ZIP) and the fixture
@@ -481,6 +502,9 @@ pub enum ObjectKind {
         /// Mechanical beam angle, independent of the DMX mode and patch.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         manual_zoom_deg: Option<f64>,
+        /// How the lamp is turned in its yoke.
+        #[serde(default, skip_serializing_if = "Aim::is_rest")]
+        aim: Aim,
         /// Absolute DMX address of the first break, 1-based (universe 2 address 1 = 513).
         address: Option<u32>,
         /// Addresses of further DMX breaks of the mode, in break order; 0 = unpatched.

@@ -1256,6 +1256,7 @@ pub fn draw_overlay(ui: &Ui, p: &egui::Painter, s: &Studio, pal: &Palette, style
                 power_w: None,
                 battery: None,
                 manual_zoom_deg: None,
+                aim: Default::default(),
             };
             ghosts(ghost_in(s.engine.doc(), kind, placement, style));
         }

@@ -1146,7 +1146,7 @@ pub fn frame_inset(tb: &TitleBlock) -> f64 {
 /// A fixture type's plan symbol fitted into an 8 × 5.6 mm box at `c` (paper mm), front up.
 fn legend_symbol(doc: &Document, fixture: Id, c: P2, out: &mut Vec<Prim>) {
     let Some(o) = doc.objects.get(&fixture) else { return };
-    let Some(sym) = stagecraft_geom::gdtf::symbol(doc, o) else {
+    let Some(sym) = stagecraft_geom::gdtf::type_symbol(doc, o) else {
         // The generic box.
         out.push(Prim::rect(
             [c[0] - 2.0, c[1] - 2.6],

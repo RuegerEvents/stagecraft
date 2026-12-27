@@ -1367,3 +1367,44 @@ fn building_tools_draw_a_beam_to_hang_on_a_stair_and_a_railing() {
     let ObjectKind::Railing { path, .. } = &objects_of(&h, "railing")[0].kind else { unreachable!() };
     assert_eq!(path.len(), 3);
 }
+
+#[test]
+fn the_inspector_mounts_the_base_and_turns_the_head_apart() {
+    use stagecraft_core::mounting::{Mounting, of};
+    let mut engine = Engine::new();
+    let ty = engine.execute("gdtf.create", json!({"manufacturer":"Demo","name":"Lamp"})).unwrap();
+    let ids: Vec<_> = [0, 1500]
+        .into_iter()
+        .map(|x| {
+            let at = json!({"gdtf":ty["key"],"position":[x,0,4000],"rotation":[0,0,30],"pan_deg":20,"tilt_deg":-50});
+            id(&engine.execute("fixture.create", at).unwrap())
+        })
+        .collect();
+    engine.execute("selection.set", json!({"ids":ids})).unwrap();
+    let mut h = harness(engine);
+    let bases = |s: &Studio| {
+        ids.iter().map(|id| of(&stagecraft_core::geom::world(s.engine.doc(), *id).unwrap())).collect::<Vec<_>>()
+    };
+    assert_eq!(bases(h.state()), [Mounting::Hanging; 2]);
+    assert!(h.query_by_label("Inspector Base tilt X").is_none());
+    let choose = |h: &mut Harness<Studio>, name: &str| {
+        h.get_by_role_and_label(egui::Role::ComboBox, "Inspector Mounting").click();
+        h.run();
+        h.get_all_by_label(name).last().unwrap().click();
+        h.run();
+    };
+    choose(&mut h, "Standing");
+    assert_eq!(bases(h.state()), [Mounting::Standing; 2]);
+    let ObjectKind::Fixture { aim, .. } = h.state().engine.doc().objects[&ids[0]].kind else { unreachable!() };
+    assert_ne!((aim.pan, aim.tilt), (20.0, -50.0), "the head turned back to its light");
+    run(&mut h, "history.undo", json!({}));
+    assert_eq!(bases(h.state()), [Mounting::Hanging; 2], "one step");
+    choose(&mut h, "Free");
+    for field in ["Base tilt X", "Base tilt Y", "Pan (°)", "Tilt (°)", "Rotation"] {
+        assert!(h.query_by_label(&format!("Inspector {field}")).is_some(), "{field}");
+    }
+    assert_eq!(bases(h.state()), [Mounting::Hanging; 2], "only shows the angles");
+    if let Ok(path) = std::env::var("INSPECTOR_PNG") {
+        h.render().unwrap().save(path).unwrap();
+    }
+}

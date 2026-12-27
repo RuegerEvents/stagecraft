@@ -7,7 +7,7 @@ mod optics;
 mod strobe;
 use glam::{Mat4, Vec3};
 pub use optics::{Facet, MASK_SIZE, Mask, Rotation, WheelSpin};
-use stagecraft_gdtf::{FixtureMesh, Gdtf, GeometryKind, Lod, PatchedChannel};
+use stagecraft_gdtf::{Aim, FixtureMesh, Gdtf, GeometryKind, Lod, PatchedChannel};
 pub use strobe::{Length, Pattern, Strobe, Wave};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -563,7 +563,44 @@ impl Runtime {
         frame
     }
 
+    /// Whether DMX moves pan and tilt. Without a channel they are set by hand.
+    pub fn remote_axes(&self) -> [bool; 2] {
+        ["Pan", "Tilt"].map(|axis| {
+            self.channels.iter().any(|c| !c.parts.is_empty() && c.ranges.iter().any(|r| r.attribute == axis))
+        })
+    }
+
+    /// Set the pan and tilt channels to these angles, as near as they reach.
+    pub fn point(&self, frame: &mut [Vec<u8>], aim: Aim) {
+        for (axis, angle) in [("Pan", aim.pan_deg as f32), ("Tilt", aim.tilt_deg as f32)] {
+            for c in self.channels.iter().filter(|c| !c.parts.is_empty()) {
+                let near = |r: &&Range| {
+                    let (lo, hi) = (r.from.min(r.to), r.from.max(r.to));
+                    (angle - angle.clamp(lo, hi)).abs()
+                };
+                let range = c
+                    .ranges
+                    .iter()
+                    .filter(|r| r.attribute == axis && r.gate.is_none() && r.from != r.to)
+                    .min_by(|a, b| near(a).total_cmp(&near(b)));
+                if let Some(r) = range {
+                    let k = f64::from((angle - r.from) / (r.to - r.from)).clamp(0., 1.);
+                    let raw = r.first + (k * f64::from(r.last - r.first)).round() as u32;
+                    c.write(frame, raw).expect("validated DMX offsets");
+                }
+            }
+        }
+    }
+
     pub fn evaluate(&self, breaks: &[&[u8]]) -> Result<State, String> {
+        self.evaluate_aimed(breaks, Aim::default())
+    }
+
+    /// The state with the axes DMX does not move turned by hand.
+    pub fn evaluate_aimed(&self, breaks: &[&[u8]], aim: Aim) -> Result<State, String> {
+        let [pan, tilt] = self.remote_axes();
+        let by_hand =
+            Aim { pan_deg: if pan { 0. } else { aim.pan_deg }, tilt_deg: if tilt { 0. } else { aim.tilt_deg } };
         let mut pose = vec![Mat4::IDENTITY; self.mesh.parts.len()];
         let mut optics = vec![optics::Optics::default(); pose.len()];
         let mut channels = Vec::with_capacity(self.channels.len());
@@ -582,7 +619,7 @@ impl Runtime {
                 }
             }
         }
-        let transforms = self.mesh.posed_transforms(&|i, _| pose[i]);
+        let transforms = self.mesh.aimed_transforms_with(by_hand, &|i| pose[i]);
         let mut beams = Vec::new();
         for (i, p) in self.mesh.parts.iter().enumerate() {
             if let Some(parent) = p.instance.parent {

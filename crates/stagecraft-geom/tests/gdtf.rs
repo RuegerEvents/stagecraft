@@ -123,6 +123,29 @@ fn symbol_fallback_chain() {
 }
 
 #[test]
+fn pan_and_tilt_turn_mesh_and_symbol() {
+    let mut e = Engine::new();
+    demo(&mut e);
+    let spot = id(&run(&mut e, "fixture.create", json!({ "gdtf": SPOT })));
+    let bar = id(&run(&mut e, "fixture.create", json!({ "gdtf": BAR })));
+    let size = |e: &Engine, id| {
+        let (lo, hi) = gdtf::fixture_mesh(e.doc(), &e.doc().objects[&id], Lod::Full).unwrap().bounds().unwrap();
+        [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]
+    };
+    let rest = size(&e, spot);
+    run(&mut e, "fixture.update", json!({ "id": spot, "tilt_deg": -90 }));
+    let tilted = size(&e, spot);
+    assert!(tilted[1] > rest[1] + 20.0 && tilted[2] < rest[2] - 10.0, "{rest:?} {tilted:?}");
+    // A flat drawing cannot tilt: the turned bar shows its silhouette, the legend its drawing.
+    run(&mut e, "fixture.update", json!({ "id": bar, "pan_deg": 90 }));
+    let o = &e.doc().objects[&bar];
+    let s = gdtf::symbol(e.doc(), o).unwrap();
+    assert_eq!(s.source, SymbolSource::Silhouette);
+    assert!(s.bounds.1[1] - s.bounds.0[1] > 900.0, "turned across: {:?}", s.bounds);
+    assert_eq!(gdtf::type_symbol(e.doc(), o).unwrap().source, SymbolSource::GdtfSvg);
+}
+
+#[test]
 fn every_builtin_symbol_draws() {
     for (name, _) in stagecraft_core::fixture_type::SYMBOLS {
         let prims = gdtf::builtin_symbol(name, [300.0, 300.0, 500.0]).unwrap_or_else(|| panic!("{name}"));

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use fixture_runtime::{Runtime, State};
 use serde_json::{Value, json};
-use stagecraft_gdtf::Gdtf;
+use stagecraft_gdtf::{Aim, Gdtf};
 
 const DEMO: &[u8] = include_bytes!("../../../testdata/gdtf/FixtureCraft@Bench Spot.gdtf");
 
@@ -81,7 +81,17 @@ impl Session {
     }
 
     pub fn state(&self) -> State {
-        self.runtime.evaluate(&self.breaks()).expect("complete frame")
+        self.state_aimed(Aim::default())
+    }
+
+    /// The state with the axes DMX does not move turned by hand.
+    pub fn state_aimed(&self, aim: Aim) -> State {
+        self.runtime.evaluate_aimed(&self.breaks(), aim).expect("complete frame")
+    }
+
+    /// Set the pan and tilt levels to these angles.
+    pub fn point(&mut self, aim: Aim) {
+        self.runtime.point(&mut self.frame, aim);
     }
 
     pub fn execute(&mut self, name: &str, args: &Value) -> Result<Value, String> {

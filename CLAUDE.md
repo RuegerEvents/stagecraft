@@ -71,8 +71,9 @@ by `scripts/macos-quicklook.sh` (called from `macos-dmg.sh`).
 A fixture's `gdtf` is a library key, `mode` a mode name, `address` the first
 break and `extra_addresses` further breaks. `patch.rs` has footprints, ranges,
 conflicts and free-range search. Commands in `commands/fixture.rs`:
-`gdtf.import/library/remove`, `fixture.create/update/set_type/number`,
-`symbol.assign/list`, `patch.auto/check`. `gdtf.create` makes a placeholder type
+`gdtf.import/library/remove`, `fixture.create/update/set_type/number/aim/orient`,
+`symbol.assign/list`, `patch.auto/check`. How the base is mounted (`mounting.rs`: hanging,
+standing, sideways, free; it lives in the placement) and where the head points (`aim`) are apart. `gdtf.create` makes a placeholder type
 (`stagecraft_gdtf::placeholder` writes a minimal GDTF; `FixtureType.placeholder`); a
 GDTF imported under its key replaces it. `gdtf.share_search/share_add`
 (`commands/share.rs`) use the `share::ShareProvider` the app installs at start
@@ -84,9 +85,9 @@ hand, so load sums include it. Connected load (`power.rs`): type `power_w` (GDTF
 `crates/stagecraft-core/assets/symbols/` (front of the fixture at the top).
 
 `stagecraft-geom::gdtf` builds what views draw from the embedded GDTF and caches it
-per asset hash + mode (+ `Lod`): the mesh (hanging from the origin, pan/tilt
-neutral), the plan symbol (assigned built-in symbol → the GDTF's top-view SVG →
-silhouette; generic box without a type) and outline points that make the
+per asset hash + mode + pan/tilt (+ `Lod`): the mesh (hanging from the origin, turned by
+the fixture's `aim`; the maths is `stagecraft-gdtf/src/aim.rs`), the plan symbol (assigned built-in symbol → the GDTF's top-view SVG →
+silhouette, always for a turned lamp; `type_symbol` for legends; generic box without a type) and outline points that make the
 silhouette follow the fixture's tilt. `svg.rs` is a small SVG reader. The demo's
 three GDTFs are synthetic (`testdata/gdtf/`, made by `make_demo_gdtf.py` there,
 run with `python3 -I`); the real GDTF Share downloads in `testdata/private/gdtf/`

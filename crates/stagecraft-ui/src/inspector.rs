@@ -4,6 +4,7 @@
 
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
+use stagecraft_core::model::Aim;
 use stagecraft_core::units::Units;
 use stagecraft_core::{Id, Object, ObjectKind};
 
@@ -169,14 +170,20 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
                 batch(s, steps);
             }
         }
-        let rot = common(worlds.iter().map(|(_, w)| fmt_number(w.rotation[2])));
+        // A fixture's base may stand or lie: its heading, not the last Euler angle.
+        let fixtures = ty == Some("fixture");
+        let turn = |id: &Id, w: &stagecraft_core::Placement| match stagecraft_core::geom::world(&doc, *id) {
+            Some(world) if fixtures => stagecraft_core::mounting::heading(&world),
+            _ => w.rotation[2],
+        };
+        let rot = common(worlds.iter().map(|(id, w)| fmt_number(turn(id, w))));
         if let Some(v) = field(ui, "inspector.rotation", "rotation", rot) {
             match crate::tools::parse_angle(&v) {
                 Some(a) => {
                     let steps = worlds
                         .iter()
                         .filter_map(|(id, w)| {
-                            let d = a - w.rotation[2];
+                            let d = a - turn(id, w);
                             (d.abs() > 1e-9)
                                 .then(|| step("object.rotate", json!({ "ids": [id], "angle": d, "pivot": w.position })))
                         })
@@ -185,6 +192,10 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
                 }
                 None => s.ui.error(tf("status.bad_angle", &[("text", &v)])),
             }
+        }
+        if fixtures {
+            mounting_rows(ui, s, &doc, &sel);
+            head_rows(ui, s, &doc, &objs, &sel);
         }
     });
 
@@ -274,6 +285,94 @@ fn world_note(ui: &mut Ui, s: &Studio, objs: &[&Object]) {
         tf("inspector.world_height", &[("z", &z), ("layer", &layer.name), ("e", &u.field_with_unit(layer.elevation))]);
     ui.label(RichText::new(note).weak().small());
     ui.end_row();
+}
+
+/// How the base is mounted, with its angles when it is none of the usual ways.
+fn mounting_rows(ui: &mut Ui, s: &mut Studio, doc: &stagecraft_core::Document, sel: &[Id]) {
+    use stagecraft_core::mounting::{Mounting, of};
+    let world = |id: &Id| stagecraft_core::geom::world(doc, *id).unwrap_or_default();
+    let current = common(sel.iter().map(|id| of(&world(id))));
+    let label = |m: Mounting| {
+        t(match m {
+            Mounting::Hanging => "inspector.mounting.hanging",
+            Mounting::Standing => "inspector.mounting.standing",
+            Mounting::Sideways => "inspector.mounting.sideways",
+            Mounting::Free => "inspector.mounting.free",
+        })
+    };
+    // "Free" shows the angles; typing one makes the base free.
+    let key = ui.make_persistent_id(("mounting_free", sel));
+    let mut free = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) || current == Some(Mounting::Free);
+    crate::widgets::prop_label(ui, t("inspector.mounting"));
+    let shown = if free { label(Mounting::Free) } else { current.map_or_else(|| t("inspector.mixed"), label) };
+    let r = crate::widgets::combo_w(ui.available_width() - 8.0, "inspector_mounting").selected_text(shown).show_ui(
+        ui,
+        |ui| {
+            for m in [Mounting::Hanging, Mounting::Standing, Mounting::Sideways, Mounting::Free] {
+                let on = if free { m == Mounting::Free } else { current == Some(m) };
+                if ui.selectable_label(on, label(m)).clicked() {
+                    free = m == Mounting::Free;
+                    ui.data_mut(|d| d.insert_temp(key, free));
+                    if !free {
+                        let _ = s.run("fixture.orient", json!({ "ids": sel, "mounting": m }));
+                    }
+                }
+            }
+        },
+    );
+    r.response.clone().on_hover_text(t("inspector.mounting_hint"));
+    widgets::name(&r.response, egui::Role::ComboBox, format!("Inspector {}", t("inspector.mounting")));
+    ui.end_row();
+    if !free {
+        return;
+    }
+    let turns: Vec<(Id, [f64; 3])> =
+        sel.iter().filter_map(|id| Some((*id, stagecraft_core::geom::world_placement(doc, *id)?.rotation))).collect();
+    for (axis, name) in [(0usize, "inspector.base_x"), (1, "inspector.base_y")] {
+        let now = common(turns.iter().map(|(_, r)| fmt_number(r[axis])));
+        if let Some(v) = field(ui, name, name, now) {
+            match crate::tools::parse_angle(&v) {
+                Some(a) => {
+                    let steps = turns.iter().map(|(id, r)| {
+                        let mut r = *r;
+                        r[axis] = a;
+                        step("fixture.orient", json!({ "ids": [id], "rotation": r }))
+                    });
+                    batch(s, steps.collect());
+                }
+                None => s.ui.error(tf("status.bad_angle", &[("text", &v)])),
+            }
+        }
+    }
+}
+
+/// Where the head points, for lamps whose type is known.
+fn head_rows(ui: &mut Ui, s: &mut Studio, doc: &stagecraft_core::Document, objs: &[&Object], sel: &[Id]) {
+    let typed =
+        |o: &&Object| matches!(&o.kind, ObjectKind::Fixture { gdtf: Some(k), .. } if doc.fixture_types.contains_key(k));
+    if !objs.iter().all(typed) {
+        return;
+    }
+    let angle = |f: fn(&Aim) -> f64| {
+        common(objs.iter().map(|o| match &o.kind {
+            ObjectKind::Fixture { aim, .. } => fmt_number(f(aim)),
+            _ => String::new(),
+        }))
+    };
+    ui.label(RichText::new(t("inspector.head")).strong()).on_hover_text(t("inspector.head_hint"));
+    ui.end_row();
+    for (label, arg, value) in
+        [("inspector.pan", "pan_deg", angle(|a| a.pan)), ("inspector.tilt", "tilt_deg", angle(|a| a.tilt))]
+    {
+        if let Some(v) = field(ui, label, arg, value) {
+            match crate::tools::parse_angle(&v) {
+                Some(n) => {
+                    batch(s, sel.iter().map(|id| step("fixture.update", json!({ "id": id, arg: n }))).collect());
+                }
+                None => s.ui.error(tf("status.bad_angle", &[("text", &v)])),
+            }
+        }
+    }
 }
 
 fn manual_zoom_row(ui: &mut Ui, s: &mut Studio, doc: &stagecraft_core::Document, objs: &[&Object], sel: &[Id]) {

@@ -482,3 +482,82 @@ fn manual_optics_are_per_fixture_and_survive_project_and_mvr() {
     run(&mut e, "gdtf.update", json!({"key":custom["key"],"manual_zoom_range":[15,50,21,65]}));
     assert_eq!(angle(&e, a), 15.);
 }
+
+#[test]
+fn fixtures_aim_at_a_point_and_keep_it() {
+    let mut e = Engine::new();
+    let ty = run(&mut e, "gdtf.create", json!({"manufacturer":"Demo","name":"Lamp"}));
+    // Turned on the truss: the aim is worked out in the fixture's own frame.
+    let a =
+        id(&run(&mut e, "fixture.create", json!({"gdtf":ty["key"],"position":[1000,-8000,6000],"rotation":[0,0,-30]})));
+    let bare = id(&run(&mut e, "fixture.create", json!({})));
+    let r = run(&mut e, "fixture.aim", json!({"ids":[a],"target":[0,2000,1500]}));
+    let hit = &r["fixtures"][0];
+    assert!(hit["off_deg"].as_f64().unwrap() < 0.05, "{r}");
+    assert!(hit["tilt_deg"].as_f64().unwrap() < -45.0, "a lamp focused by hand stays upright: {r}");
+    let aim = |e: &Engine, id| match e.doc().objects[&id].kind {
+        ObjectKind::Fixture { aim, .. } => [aim.pan, aim.tilt],
+        _ => unreachable!(),
+    };
+    let set = aim(&e, a);
+    assert_eq!([hit["pan_deg"].as_f64().unwrap(), hit["tilt_deg"].as_f64().unwrap()], set);
+    assert!(e.execute("fixture.aim", json!({"ids":[bare],"target":[0,0,0]})).is_err(), "no type, nothing to turn");
+    assert!(e.execute("fixture.update", json!({"id":a,"tilt_deg":1000})).is_err());
+    let r = run(&mut e, "fixture.update", json!({"id":a,"pan_deg":12.5}));
+    assert_eq!((&r["pan_deg"], r["tilt_deg"].as_f64().unwrap()), (&json!(12.5), set[1]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("aim.stagecraft");
+    run(&mut e, "doc.save", json!({"path":file}));
+    let mut back = Engine::open(&file).unwrap();
+    assert_eq!(aim(&back, a), [12.5, set[1]]);
+    let file = dir.path().join("aim.mvr");
+    run(&mut back, "mvr.export", json!({"path":file}));
+    let mut other = Engine::new();
+    run(&mut other, "mvr.import", json!({"path":file}));
+    let mut all: Vec<_> = other
+        .doc()
+        .objects
+        .values()
+        .filter_map(|o| match o.kind {
+            ObjectKind::Fixture { aim, .. } => Some([aim.pan, aim.tilt]),
+            _ => None,
+        })
+        .collect();
+    all.sort_by(|x, y| x[1].total_cmp(&y[1]));
+    assert_eq!(all, [[12.5, set[1]], [0.0, 0.0]]);
+}
+
+#[test]
+fn mounting_turns_the_base_and_keeps_the_light() {
+    let mut e = Engine::new();
+    let ty = run(&mut e, "gdtf.create", json!({"manufacturer":"Demo","name":"Lamp"}));
+    let truss = id(&run(&mut e, "truss.create", json!({"start":[0,0,5000],"end":[6000,0,5000]})));
+    let at = json!({"gdtf":ty["key"],"parent":truss,"position":[2000,0,-145],"rotation":[0,0,25]});
+    let lit = id(&run(&mut e, "fixture.create", at.clone()));
+    let rest = id(&run(&mut e, "fixture.create", at));
+    run(&mut e, "fixture.aim", json!({"ids":[lit],"target":[1000,6000,4000]}));
+    let place = |e: &Engine, id| stagecraft_core::geom::world_placement(e.doc(), id).unwrap().position;
+    let before = place(&e, lit);
+    let r = run(&mut e, "fixture.orient", json!({"ids":[lit,rest],"mounting":"standing"}));
+    let [a, b] = [&r["fixtures"][0], &r["fixtures"][1]];
+    for f in [a, b] {
+        assert_eq!((&f["mounting"], f["heading_deg"].as_f64().unwrap().round()), (&json!("standing"), 25.0), "{r}");
+    }
+    assert_eq!(place(&e, lit), before, "the clamp stays");
+    assert_eq!((&b["pan_deg"], &b["tilt_deg"]), (&json!(0.0), &json!(0.0)), "a head at rest follows the base");
+    // Aiming afresh gives about the angles the mounting change worked out.
+    let again = run(&mut e, "fixture.aim", json!({"ids":[lit],"target":[1000,6000,4000]}));
+    for k in ["pan_deg", "tilt_deg"] {
+        let (x, y) = (a[k].as_f64().unwrap(), again["fixtures"][0][k].as_f64().unwrap());
+        assert!((x - y).abs() < 6.0, "{k}: {x} {y}");
+    }
+    let r = run(&mut e, "fixture.orient", json!({"ids":[lit],"rotation":[30,0,0]}));
+    assert_eq!(r["fixtures"][0]["mounting"], "free");
+    run(&mut e, "fixture.orient", json!({"ids":[lit],"mounting":"sideways","keep_light":false}));
+    for bad in
+        [json!({"ids":[lit]}), json!({"ids":[lit],"mounting":"free"}), json!({"ids":[truss],"mounting":"standing"})]
+    {
+        assert!(e.execute("fixture.orient", bad.clone()).is_err(), "{bad}");
+    }
+}

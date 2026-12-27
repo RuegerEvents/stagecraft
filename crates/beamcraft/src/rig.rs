@@ -6,7 +6,7 @@ use glam::{Mat4, Vec3};
 use lighting_renderer::{Mode, Settings};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use stagecraft_gdtf::{Gdtf, Mesh, models};
+use stagecraft_gdtf::{Aim, Gdtf, Mesh, models};
 use stagecraft_mvr::{self as mvr, DmxAddress, Matrix, ObjectKind, Uuid};
 use std::{
     collections::{HashMap, HashSet},
@@ -24,6 +24,9 @@ pub struct Unit {
     pub patch: Vec<DmxAddress>,
     pub world: Mat4,
     pub manual_zoom: Option<mvr::optics::ManualZoom>,
+    /// Pan and tilt from the plan: fixed for lamps turned by hand, the starting levels
+    /// for moving heads.
+    pub aim: Aim,
     pub hidden: bool,
     // Source identity stays fixed when a user overrides the mode in BeamCraft.
     pub profile: Option<([u8; 32], String)>,
@@ -37,7 +40,7 @@ impl Unit {
     /// frame, live input and look playback. Keep flux unchanged: the renderer
     /// distributes it over the new beam footprint.
     pub fn state(&self) -> Option<fixture_runtime::State> {
-        let mut state = self.live.as_ref().or(self.device.as_ref())?.state();
+        let mut state = self.live.as_ref().or(self.device.as_ref())?.state_aimed(self.aim);
         if let Some(zoom) = self.manual_zoom {
             for beam in &mut state.beams {
                 beam.angle_deg = zoom.beam as f32;
@@ -211,6 +214,7 @@ impl Session {
         let mut warnings: Vec<_> = file.warnings.iter().map(ToString::to_string).collect();
         let mvr::Mvr { scene, resources, header } = file.mvr;
         let zooms = scene.manual_zooms();
+        let aims = scene.aims();
         let mut types = HashMap::new();
         let mut profiles = HashMap::new();
         let mut units = Vec::new();
@@ -260,8 +264,12 @@ impl Session {
                 profile = Some((hash, mode.clone()));
                 profiles.entry((key, mode.clone())).or_insert_with(|| Device::for_mode(g, &mode)).clone()
             })();
+            let aim = aims.get(&o.uuid).map(|&[pan_deg, tilt_deg]| Aim { pan_deg, tilt_deg });
             let device = match result {
-                Ok(d) => {
+                Ok(mut d) => {
+                    if let Some(aim) = aim {
+                        d.point(aim);
+                    }
                     if d.runtime.mesh.parts.iter().any(|part| part.mesh.is_some()) {
                         animated.insert(o.uuid);
                     }
@@ -284,6 +292,7 @@ impl Session {
             patch.sort_by_key(|a| a.dmx_break);
             units.push(Unit {
                 manual_zoom: zooms.get(&o.uuid).copied(),
+                aim: aim.unwrap_or_default(),
                 uuid: o.uuid,
                 name: o.name.clone(),
                 layer: layer.name.clone(),

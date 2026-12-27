@@ -69,6 +69,12 @@ fn replace(current: &mut Session, mut next: Session) -> Session {
             } else {
                 next.warnings.push(format!("{}: profile changed, loaded new defaults", unit.name));
             }
+            // A head turned in the plan moves here too; otherwise the desk's levels stay.
+            if old.aim != unit.aim
+                && let Some(device) = &mut unit.device
+            {
+                device.point(unit.aim);
+            }
         }
     }
     if !default_routes {
@@ -217,6 +223,31 @@ mod tests {
             let out = current.execute("fixture_inspect", &serde_json::json!({})).unwrap();
             assert_eq!(out["beams"][0]["angle_deg"], beam);
         }
+    }
+
+    #[test]
+    fn heads_start_as_planned_and_follow_the_plan_only_when_it_changes() {
+        let send = |current: &mut Session, id, aim: [f64; 2]| {
+            let mut file = demo::scene().mvr;
+            file.scene.set_aims(&[(id, aim)].into_iter().collect());
+            let next = prepare(header(2), &stagecraft_mvr::write_mvr(&file).unwrap()).unwrap();
+            replace(current, next);
+        };
+        let tilt = |s: &Session, id| {
+            let unit = s.units.iter().find(|u| u.uuid == id).unwrap();
+            let d = unit.state().unwrap().beams[0].direction;
+            f64::from(d.y.atan2(-d.z).to_degrees())
+        };
+        let mut current = Session::demo();
+        let id = current.units[0].uuid;
+        send(&mut current, id, [0., -40.]);
+        assert!((tilt(&current, id) + 40.).abs() < 0.1, "{}", tilt(&current, id));
+        let unit = current.units.iter_mut().find(|u| u.uuid == id).unwrap();
+        unit.device.as_mut().unwrap().point(stagecraft_gdtf::Aim { pan_deg: 0., tilt_deg: 25. });
+        send(&mut current, id, [0., -40.]);
+        assert!((tilt(&current, id) - 25.).abs() < 0.1, "the desk's levels stay");
+        send(&mut current, id, [0., 60.]);
+        assert!((tilt(&current, id) - 60.).abs() < 0.1, "a new aim wins");
     }
 
     #[test]
