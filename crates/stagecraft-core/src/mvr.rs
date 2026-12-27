@@ -28,12 +28,15 @@ use crate::geom::{affine_to_placement, local_for_world, placement_to_affine};
 use crate::model::{Document, Id, Layer, ModelPart, Object, ObjectKind, P3, Placement};
 use crate::model_file;
 
+pub use mvr::glb::Finish;
+
 /// Triangles of an object in its local frame, mm, for export.
 pub struct ExportMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
-    pub tint: Option<[u8; 3]>,
+    /// Index counts and their finish, covering `indices` in order.
+    pub finishes: Vec<(u32, Finish)>,
 }
 
 pub type Mesher = dyn Fn(&Document, &Object) -> Option<ExportMesh> + Send + Sync;
@@ -358,7 +361,7 @@ impl<'m> Importer<'m> {
                 if parts.is_empty() {
                     if mo.kind == mvr::ObjectKind::Support {
                         self.report.supports += 1;
-                        let o = blank(ObjectKind::Hoist { capacity_kg: 0.0, weight_kg: 0.0 });
+                        let o = blank(ObjectKind::Hoist { capacity_kg: 0.0, weight_kg: 0.0, sling: None });
                         self.insert(ctx, o, &frame, parent, layer, mo)
                     } else {
                         self.report.groups += 1;
@@ -667,7 +670,7 @@ struct Exporter<'d> {
 
 impl Exporter<'_> {
     fn glb(&mut self, m: &ExportMesh) -> String {
-        let bytes = mvr::glb::write_colored_glb(&m.positions, &m.normals, &m.indices, m.tint);
+        let bytes = mvr::glb::write_colored_glb(&m.positions, &m.normals, &m.indices, &m.finishes);
         let hash = crate::asset::hash_hex(&bytes);
         if let Some(n) = self.glbs.get(&hash) {
             return n.clone();

@@ -970,7 +970,7 @@ fn stage_ghost(tool: Tool, o: &crate::state::ToolOptions, c: P2) -> Vec<(ObjectK
                 weight_kg: 0.0,
             }
         }
-        Tool::Hoist => ObjectKind::Hoist { capacity_kg: 0.0, weight_kg: 0.0 },
+        Tool::Hoist => ObjectKind::Hoist { capacity_kg: 0.0, weight_kg: 0.0, sling: None },
         Tool::Stair => ObjectKind::Stair {
             width: o.stair_width,
             rise: o.stair_rise,

@@ -36,11 +36,12 @@ labels, including unresolved fixtures. The selected unit stays marked.
 ## Fixture controls
 
 Select a row by fixture ID, name or address. Cmd/Ctrl-click toggles rows and
-Shift-click selects a range. Matching fixtures share the single-fixture controls,
+Shift-click selects a range; the same clicks work on the fixtures in the
+viewport, anywhere on their body, with ranges in list order. Matching fixtures share the single-fixture controls,
 including gobo thumbnails from the profile. Changing DMX mode resets only the
 devices switching modes to their profile defaults. Mixed types share compatible
 dimmer and colour controls. The **Fixture** tab offers a dimmer,
-an RGB wheel or colour-wheel swatches, and the position and optics controls
+a colour picker for RGB emitters or CMY filters, swatches for every colour wheel, and the position and optics controls
 available in the current mode. On RGB fixtures without a separate dimmer the
 fader scales the emitters together. Picking a colour replaces the current
 emitter mix, including white and amber. For a profile that declares Full CCT
@@ -263,7 +264,7 @@ Both work with haze at zero. Focus skips these three effects.
 
 ### Edit scenery in the preview
 
-Shift-click a model in the viewport or open **Materials** and choose a model.
+Shift-click a model (not a fixture) in the viewport or open **Materials** and choose a model.
 Adjust its base colour, texture visibility, roughness and metallic fraction.
 **Velvet**, **Oak**, **Steel** and **Black deck** are starting points. **Restore
 original** brings back the imported per-surface values. An edit applies to

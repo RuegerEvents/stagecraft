@@ -138,3 +138,32 @@ fn runs_on_hoists() {
     let rep = run(&mut e, "load.report", json!({}));
     assert_eq!(row(&rep, &all[0])["unknown_weights"], 1);
 }
+
+#[test]
+fn a_sling_goes_around_the_beams_above_the_hoist() {
+    let mut e = Engine::new();
+    let mut beam = |y: f64| {
+        run(&mut e, "beam.create", json!({"start":[-3000,y,4000],"end":[3000,y,4000],"width":140,"height":400}))["id"]
+            .clone()
+    };
+    let pair = [beam(-240.), beam(240.)];
+    let far = beam(2000.);
+    let h = hoist(&mut e, [500., 100., 3000.], json!({}));
+    let r = run(&mut e, "hoist.sling", json!({"ids":[h]}));
+    let s = &r["hoists"][0];
+    let mut found: Vec<_> = s["beams"].as_array().unwrap().clone();
+    found.sort_by_key(ToString::to_string);
+    let mut want = pair.to_vec();
+    want.sort_by_key(ToString::to_string);
+    assert_eq!(found, want, "both of the pair, not {far}");
+    // Underside 3800, the pair is 620 wide and stands 100 off the hoist's middle.
+    assert_eq!(s["sling"]["hook"], 250.0, "close below: just over the body");
+    assert_eq!(s["sling"]["around"][0], json!([0.0, -410.0, 800.0]));
+    assert_eq!(s["sling"]["around"][2], json!([0.0, 210.0, 1200.0]));
+    let r = run(&mut e, "hoist.sling", json!({"ids":[h],"beams":[pair[1]],"drop":300,"color":"#b8a878"}));
+    assert_eq!(r["hoists"][0]["sling"]["hook"], 500.0);
+    assert!(e.execute("hoist.sling", json!({"ids":[h],"beams":[h]})).is_err());
+    let lone = hoist(&mut e, [500., 9000., 3000.], json!({}));
+    assert!(e.execute("hoist.sling", json!({"ids":[lone]})).is_err(), "nothing above");
+    assert!(run(&mut e, "hoist.sling", json!({"ids":[h],"remove":true}))["hoists"][0]["sling"].is_null());
+}

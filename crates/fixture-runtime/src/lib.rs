@@ -191,7 +191,7 @@ impl Channel {
 
     /// Discrete colour-wheel positions, excluding wheel spin and indexing ranges.
     pub fn color_slots(&self) -> impl Iterator<Item = (u32, &str, Vec3)> {
-        self.ranges.iter().filter(|r| r.attribute == "Color1" || r.attribute == "Color2").flat_map(|r| {
+        self.ranges.iter().filter(|r| optics::wheel(&r.attribute, "Color")).flat_map(|r| {
             r.slots
                 .iter()
                 .filter_map(move |s| s.color.map(|color| (s.start.clamp(r.first, r.last), s.name.as_str(), color)))

@@ -32,7 +32,7 @@ fn projection(light: &Light) -> Mat4 {
     let y = x.cross(axis);
     // Move the virtual pinhole back so its frustum has the aperture's
     // radius at the lens, even with a very narrow zoom.
-    let shift = origin.w / beam.w;
+    let shift = (origin.w + light.diffusion[3].abs()) / beam.w;
     let eye = origin.truncate() - axis * shift;
     let near = shift + light.face_mm.max(1.);
     Mat4::from_rows(

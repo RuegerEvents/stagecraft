@@ -64,6 +64,17 @@ impl MaterialClass {
         matches!(self, MaterialClass::Curtain | MaterialClass::Masking)
     }
 
+    /// The material's name in exported models. The others say what a part is for, not what
+    /// it is made of.
+    pub fn export_name(self) -> Option<&'static str> {
+        match self {
+            MaterialClass::Timber => Some("timber"),
+            MaterialClass::Metal => Some("metal"),
+            MaterialClass::Curtain | MaterialClass::Masking => Some("cloth"),
+            _ => None,
+        }
+    }
+
     /// Index into a renderer's colour table.
     pub fn index(self) -> u32 {
         self as u32
@@ -112,6 +123,12 @@ impl Mesh {
             .iter()
             .find(|g| i >= g.start && i < g.start + g.count)
             .map_or(MaterialClass::Generic, |g| g.material)
+    }
+
+    /// The sRGB colour of a material group, if it is not the material's own: cloth takes
+    /// the mesh tint, everything else the object's finish.
+    pub fn color_of(&self, material: MaterialClass, finish: Option<[u8; 3]>) -> Option<[u8; 3]> {
+        self.tint.filter(|_| material.tintable()).or(finish)
     }
 
     /// Start a run of `material`; following triangles belong to it.
@@ -215,6 +232,47 @@ impl Mesh {
                 } else {
                     self.push_tri(c, rim[j], rim[i]);
                 }
+            }
+        }
+    }
+
+    /// A closed skin over `rings` of equally many points, which run counter-clockwise seen
+    /// from the last ring. Smooth along its side, for soft things: cushions, covers, cloths.
+    pub fn loft(&mut self, rings: &[Vec<DVec3>]) {
+        let n = rings.first().map_or(0, Vec::len);
+        if rings.len() < 2 || n < 3 || rings.iter().any(|r| r.len() != n) {
+            return;
+        }
+        let at = |k: usize, i: usize| rings[k][i % n];
+        let mut faces = Vec::with_capacity(2 * n * rings.len());
+        for k in 0..rings.len() - 1 {
+            for i in 0..n {
+                let j = (i + 1) % n;
+                faces.push([(k, i), (k, j), (k + 1, j)]);
+                faces.push([(k, i), (k + 1, j), (k + 1, i)]);
+            }
+        }
+        // Weighted by area: a narrow bevel does not tilt the light on a wide side.
+        let mut normals = vec![DVec3::ZERO; n * rings.len()];
+        for f in &faces {
+            let [a, b, c] = f.map(|(k, i)| at(k, i));
+            for (k, i) in f {
+                normals[k * n + i] += (b - a).cross(c - a);
+            }
+        }
+        let first = self.positions.len() as u32;
+        for (p, normal) in rings.iter().flatten().zip(&normals) {
+            self.push_vertex(*p, normal.normalize_or(DVec3::Z));
+        }
+        for f in &faces {
+            let [a, b, c] = f.map(|(k, i)| first + (k * n + i) as u32);
+            self.push_tri(a, b, c);
+        }
+        for (k, flip) in [(0, true), (rings.len() - 1, false)] {
+            let centre = rings[k].iter().sum::<DVec3>() / n as f64;
+            for i in 0..n {
+                let (a, b) = if flip { (at(k, i + 1), at(k, i)) } else { (at(k, i), at(k, i + 1)) };
+                self.flat(&[centre, a, b], &[[0, 1, 2]], (a - centre).cross(b - centre).normalize_or(DVec3::Z));
             }
         }
     }

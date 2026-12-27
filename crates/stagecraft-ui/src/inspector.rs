@@ -1135,6 +1135,18 @@ pub(crate) fn stage_fields(ui: &mut Ui, s: &mut Studio, ty: &str, objs: &[&Objec
                 c,
                 "weight_kg",
             );
+            crate::widgets::prop_label(ui, t("inspector.sling"));
+            ui.horizontal(|ui| {
+                let on = objs.iter().any(|o| matches!(o.kind, ObjectKind::Hoist { sling: Some(_), .. }));
+                let fit = if on { "inspector.sling_refit" } else { "inspector.sling_fit" };
+                if button(ui, t(fit), "Inspector Sling").on_hover_text(t("inspector.sling_hint")).clicked() {
+                    let _ = s.run("hoist.sling", json!({ "ids": sel }));
+                }
+                if on && button(ui, t("inspector.sling_remove"), "Inspector Remove sling").clicked() {
+                    let _ = s.run("hoist.sling", json!({ "ids": sel, "remove": true }));
+                }
+            });
+            ui.end_row();
         }
         "beam" => {
             let c = "beam.update";

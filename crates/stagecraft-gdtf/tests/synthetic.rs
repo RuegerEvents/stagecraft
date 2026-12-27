@@ -238,3 +238,25 @@ fn a_lamp_without_axes_turns_on_its_hanging_point() {
     let (_, off) = m.aim_at(Vec3::new(2000.0, 1000.0, -3000.0), Reach::Upright).unwrap();
     assert!(off < 0.05, "{off}");
 }
+
+#[test]
+fn a_referenced_geometry_keeps_its_own_offset() {
+    // As in GLP's impression X4 S: the lens is moved to the front of the head once, the
+    // references only spread the cells.
+    let mut g = head();
+    let before = stagecraft_gdtf::mesh::instances(&g.fixture, None);
+    let pixel = g.fixture.geometries.iter_mut().find(|g| g.name == "Pixel").unwrap();
+    pixel.position = glam::Mat4::from_translation(glam::Vec3::new(0., 0., -0.09));
+    let after = stagecraft_gdtf::mesh::instances(&g.fixture, None);
+    let mut cells = 0;
+    for (a, b) in before.iter().zip(&after) {
+        let moved = b.world.w_axis - a.world.w_axis;
+        if a.definition == "Pixel" {
+            cells += 1;
+            assert!((moved.truncate().length() - 90.).abs() < 0.01, "{moved}");
+        } else {
+            assert_eq!(moved, glam::Vec4::ZERO);
+        }
+    }
+    assert!(cells >= 4);
+}

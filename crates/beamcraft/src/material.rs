@@ -30,7 +30,7 @@ impl Kind {
             if has(&["truss", "traverse", "rohr", "metal", "steel", "geländer", "alu "]) {
                 return Self::Steel;
             }
-            if has(&["holz", "timber", "oak", "wood", "treppe", "stair"]) {
+            if has(&["holz", "timber", "oak", "wood", "parkett", "parquet", "treppe", "stair"]) {
                 return Self::Timber;
             }
             if has(&["wall", "wand", "wände", "ceiling", "dach", "decke", "plaster", "concrete"]) {
@@ -43,8 +43,22 @@ impl Kind {
         Self::Generic
     }
 
+    /// The material StageCraft names in its models (`stagecraft_mvr::glb::Finish`). It knows
+    /// better than a guess from the object's name, and an object can have several.
+    fn named(name: &str) -> Option<Self> {
+        match name.strip_prefix("stagecraft ")?.split(' ').next()? {
+            "timber" => Some(Self::Timber),
+            "metal" => Some(Self::Steel),
+            "cloth" => Some(Self::Fabric),
+            _ => None,
+        }
+    }
+
     fn paint(self, src: Option<&Imported>, layer: Option<usize>) -> Paint {
-        let (base, roughness, metal, grain) = match self {
+        let name = src.map(|m| m.name.to_lowercase()).unwrap_or_default();
+        let named = Self::named(&name);
+        let kind = named.unwrap_or(self);
+        let (base, roughness, metal, grain) = match kind {
             Self::Generic => ([0.35, 0.36, 0.38], 0.72, 0., 0.),
             Self::Deck => ([0.22, 0.23, 0.25], 0.48, 0., 1.),
             Self::Wall => ([0.55, 0.53, 0.50], 0.91, 0., 2.),
@@ -55,17 +69,18 @@ impl Kind {
         let mut p = Paint { color: base, roughness, metal, grain, layer: layer.map_or(-1., |i| i as f32), uv: [0.; 2] };
         if let Some(m) = src {
             let [r, g, b, _] = m.color;
-            let name = m.name.to_lowercase();
-            if (name.contains("metal") || name.contains("slvr")) && self != Self::Fabric {
+            if named.is_some() {
+                // The kind says how it shines.
+            } else if (name.contains("metal") || name.contains("slvr")) && self != Self::Fabric {
                 p.metal = 0.85;
                 p.roughness = 0.33;
             } else if !name.is_empty() && name != "material" && name != "vwdefaultmaterial" && layer.is_none() {
                 p.metal = m.metallic;
                 p.roughness = m.roughness;
             }
-            if layer.is_some() || name == "stagecraft finish" {
+            if layer.is_some() || name.starts_with("stagecraft ") && name.ends_with("finish") {
                 p.color = [r, g, b];
-            } else if name != "vwdefaultmaterial" && ([r, g, b] != [1.; 3] || self == Self::Generic && !name.is_empty())
+            } else if name != "vwdefaultmaterial" && ([r, g, b] != [1.; 3] || kind == Self::Generic && !name.is_empty())
             {
                 p.color = [r, g, b].map(|c| c.clamp(0.018, 1.));
             }

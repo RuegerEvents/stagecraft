@@ -1,101 +1,125 @@
 //! A minimal glTF 2.0 binary writer for MVR geometry: one mesh, one node, positions,
-//! normals and 32-bit indices and an optional surface colour. Input in MVR space (mm, z up); the file
+//! normals, 32-bit indices and optional surface colours. Input in MVR space (mm, z up); the file
 //! is in glTF space (metres, y up): (x, y, z) → (x, z, −y) / 1000. Deterministic.
+
+use serde_json::{Value, json};
+
+/// The look of a run of triangles. It becomes a glTF material called "StageCraft timber",
+/// "StageCraft timber finish" (with a colour of its own) or "StageCraft finish"; BeamCraft
+/// reads the names. The default has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Finish {
+    /// What it is made of: `timber`, `metal` or `cloth`.
+    pub material: Option<&'static str>,
+    /// sRGB.
+    pub color: Option<[u8; 3]>,
+}
+
+impl Finish {
+    fn name(self) -> Option<String> {
+        let words = [self.material, self.color.map(|_| "finish")];
+        (self != Self::default()).then(|| words.into_iter().flatten().fold("StageCraft".into(), |n, w| n + " " + w))
+    }
+}
 
 /// Writes a `.glb`. `normals` may be empty. Indices must be triangles into `positions`.
 pub fn write_glb(positions: &[[f32; 3]], normals: &[[f32; 3]], indices: &[u32]) -> Vec<u8> {
-    write_colored_glb(positions, normals, indices, None)
+    write_colored_glb(positions, normals, indices, &[(indices.len() as u32, Finish::default())])
 }
 
-/// Bake a model's sRGB finish into the primitive. glTF baseColorFactor is linear.
+/// One primitive per finish. `runs` covers `indices` in order: how many, and their
+/// finish. glTF baseColorFactor is linear.
 pub fn write_colored_glb(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
     indices: &[u32],
-    color: Option<[u8; 3]>,
+    runs: &[(u32, Finish)],
 ) -> Vec<u8> {
-    let to_gltf = |p: [f32; 3], k: f32| [p[0] * k, p[2] * k, -p[1] * k];
-    let pos: Vec<[f32; 3]> = positions.iter().map(|p| to_gltf(*p, 0.001)).collect();
-    let nrm: Vec<[f32; 3]> =
-        if normals.len() == positions.len() { normals.iter().map(|n| to_gltf(*n, 1.0)).collect() } else { Vec::new() };
-    let mut lo = [f32::INFINITY; 3];
-    let mut hi = [f32::NEG_INFINITY; 3];
-    for p in &pos {
-        for i in 0..3 {
-            lo[i] = lo[i].min(p[i]);
-            hi[i] = hi[i].max(p[i]);
+    debug_assert_eq!(runs.iter().map(|r| r.0 as usize).sum::<usize>(), indices.len());
+    let mut looks: Vec<(Finish, Vec<u32>)> = Vec::new();
+    let mut rest = indices;
+    for &(count, finish) in runs {
+        let (run, tail) = rest.split_at(count as usize);
+        rest = tail;
+        match looks.iter_mut().find(|c| c.0 == finish) {
+            Some(c) => c.1.extend(run),
+            None if run.is_empty() && !indices.is_empty() => {}
+            None => looks.push((finish, run.to_vec())),
         }
-    }
-    if pos.is_empty() {
-        lo = [0.0; 3];
-        hi = [0.0; 3];
     }
     let mut bin: Vec<u8> = Vec::new();
-    let mut views = Vec::new();
-    let mut push = |bytes: Vec<u8>, target: u32| {
-        let offset = bin.len();
-        bin.extend_from_slice(&bytes);
-        while !bin.len().is_multiple_of(4) {
-            bin.push(0);
-        }
-        views.push(format!(
-            "{{\"buffer\":0,\"byteOffset\":{offset},\"byteLength\":{},\"target\":{target}}}",
-            bytes.len()
+    let (mut views, mut accessors, mut primitives, mut materials) = (vec![], vec![], vec![], vec![]);
+    let mut push = |bytes: Vec<u8>, target: u32, mut accessor: Value| {
+        accessor["bufferView"] = json!(views.len());
+        views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":bytes.len(),"target":target}));
+        bin.extend(bytes);
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        accessors.push(accessor);
+        accessors.len() - 1
+    };
+    let to_gltf = |p: [f32; 3], k: f32| [p[0] * k, p[2] * k, -p[1] * k];
+    let bytes = |v: &[[f32; 3]]| v.iter().flatten().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let single = looks.len() == 1;
+    for (finish, mut run) in looks {
+        // Readers load every vertex of a primitive's accessor, so each finish gets its own.
+        let used: Vec<u32> = if single {
+            (0..positions.len() as u32).collect()
+        } else {
+            let mut slot = vec![u32::MAX; positions.len()];
+            let mut used = Vec::new();
+            for i in &mut run {
+                let s = &mut slot[*i as usize];
+                if *s == u32::MAX {
+                    *s = used.len() as u32;
+                    used.push(*i);
+                }
+                *i = *s;
+            }
+            used
+        };
+        let pos: Vec<_> = used.iter().map(|&i| to_gltf(positions[i as usize], 0.001)).collect();
+        let bound = |f: fn(f32, f32) -> f32| {
+            pos.iter().copied().reduce(|a, b| std::array::from_fn(|i| f(a[i], b[i]))).unwrap_or_default()
+        };
+        let mut primitive = json!({"attributes":{},"mode":4});
+        primitive["attributes"]["POSITION"] = json!(push(
+            bytes(&pos),
+            34962,
+            json!({"componentType":5126,"count":pos.len(),"type":"VEC3","min":bound(f32::min),"max":bound(f32::max)}),
         ));
-    };
-    let f32s = |v: &[[f32; 3]]| v.iter().flat_map(|p| p.iter().flat_map(|x| x.to_le_bytes())).collect::<Vec<u8>>();
-    push(f32s(&pos), 34962);
-    if !nrm.is_empty() {
-        push(f32s(&nrm), 34962);
+        if !normals.is_empty() && normals.len() == positions.len() {
+            let nrm: Vec<_> = used.iter().map(|&i| to_gltf(normals[i as usize], 1.0)).collect();
+            primitive["attributes"]["NORMAL"] =
+                json!(push(bytes(&nrm), 34962, json!({"componentType":5126,"count":nrm.len(),"type":"VEC3"})));
+        }
+        primitive["indices"] = json!(push(
+            run.iter().flat_map(|i| i.to_le_bytes()).collect(),
+            34963,
+            json!({"componentType":5125,"count":run.len(),"type":"SCALAR"}),
+        ));
+        if let Some(name) = finish.name() {
+            let mut look = json!({"metallicFactor":0.0,"roughnessFactor":0.75});
+            if let Some(rgb) = finish.color {
+                let [r, g, b] = rgb.map(|byte| {
+                    let v = byte as f32 / 255.;
+                    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+                });
+                look["baseColorFactor"] = json!([r, g, b, 1.0]);
+            }
+            primitive["material"] = json!(materials.len());
+            materials.push(json!({"name":name,"pbrMetallicRoughness":look}));
+        }
+        primitives.push(primitive);
     }
-    push(indices.iter().flat_map(|i| i.to_le_bytes()).collect(), 34963);
-    let num = |x: f32| {
-        let s = format!("{x}");
-        if s.contains('.') || s.contains('e') || s.contains("inf") || s.contains("NaN") { s } else { format!("{s}.0") }
-    };
-    let vec3 = |v: [f32; 3]| format!("[{},{},{}]", num(v[0]), num(v[1]), num(v[2]));
-    let mut accessors = vec![format!(
-        "{{\"bufferView\":0,\"componentType\":5126,\"count\":{},\"type\":\"VEC3\",\"min\":{},\"max\":{}}}",
-        pos.len(),
-        vec3(lo),
-        vec3(hi)
-    )];
-    let mut attributes = "\"POSITION\":0".to_string();
-    if !nrm.is_empty() {
-        accessors
-            .push(format!("{{\"bufferView\":1,\"componentType\":5126,\"count\":{},\"type\":\"VEC3\"}}", nrm.len()));
-        attributes.push_str(",\"NORMAL\":1");
+    let mut root = json!({
+        "asset":{"version":"2.0","generator":"StageCraft"},"scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0}],"meshes":[{"primitives":primitives}],
+        "accessors":accessors,"bufferViews":views,"buffers":[{"byteLength":bin.len()}],
+    });
+    if !materials.is_empty() {
+        root["materials"] = json!(materials);
     }
-    let idx_view = views.len() - 1;
-    accessors.push(format!(
-        "{{\"bufferView\":{idx_view},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}",
-        indices.len()
-    ));
-    let idx_acc = accessors.len() - 1;
-    let json = format!(
-        concat!(
-            "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"StageCraft\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],",
-            "\"nodes\":[{{\"mesh\":0}}],\"meshes\":[{{\"primitives\":[{{\"attributes\":{{{}}},\"indices\":{},\"mode\":4}}]}}],",
-            "\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}"
-        ),
-        attributes,
-        idx_acc,
-        accessors.join(","),
-        views.join(","),
-        bin.len()
-    );
-    let mut json = if let Some(rgb) = color {
-        let [r, g, b] = rgb.map(|byte| {
-            let v = byte as f32 / 255.;
-            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        });
-        let mut root: serde_json::Value = serde_json::from_str(&json).expect("generated glTF");
-        root["materials"] = serde_json::json!([{"name":"StageCraft finish","pbrMetallicRoughness":{"baseColorFactor":[r,g,b,1.0],"metallicFactor":0.0,"roughnessFactor":0.75}}]);
-        root["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
-        serde_json::to_vec(&root).expect("generated material")
-    } else {
-        json.into_bytes()
-    };
+    let mut json = serde_json::to_vec(&root).expect("generated glTF");
     while !json.len().is_multiple_of(4) {
         json.push(b' ');
     }
@@ -116,6 +140,23 @@ pub fn write_colored_glb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_colour_gets_its_own_primitive_and_vertices() {
+        let p: Vec<_> = (0..9).map(|i| [i as f32 * 1000., 0., 0.]).collect();
+        let red = Finish { material: None, color: Some([255, 0, 0]) };
+        let none = Finish::default();
+        let g = write_colored_glb(&p, &p, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &[(3, none), (3, red), (3, none)]);
+        let n = u32::from_le_bytes(g[12..16].try_into().unwrap()) as usize;
+        let root: Value = serde_json::from_slice(&g[20..20 + n]).unwrap();
+        let prims = root["meshes"][0]["primitives"].as_array().unwrap();
+        assert_eq!(prims.len(), 2);
+        assert!(prims[0]["material"].is_null() && prims[1]["material"] == 0);
+        let count = |i: usize| {
+            root["accessors"][prims[i]["attributes"]["POSITION"].as_u64().unwrap() as usize]["count"].clone()
+        };
+        assert_eq!((count(0), count(1)), (json!(6), json!(3)));
+    }
 
     #[test]
     fn header_and_chunks_are_aligned() {

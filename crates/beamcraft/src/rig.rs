@@ -687,8 +687,12 @@ mod finish_tests {
     #[test]
     fn generated_glb_imports_the_actual_model_finish() {
         for rgb in [[183, 124, 80], [250, 250, 248], [255, 255, 255], [0, 0, 0]] {
-            let glb =
-                mvr::glb::write_colored_glb(&[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], &[], &[0, 1, 2], Some(rgb));
+            let glb = mvr::glb::write_colored_glb(
+                &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+                &[],
+                &[0, 1, 2],
+                &[(3, mvr::glb::Finish { material: None, color: Some(rgb) })],
+            );
             let (_, paint) =
                 read_model("model.glb", &glb, Kind::Wall, &mvr::Resources::default(), &mut Pictures::default())
                     .unwrap();

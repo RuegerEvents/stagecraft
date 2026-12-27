@@ -86,6 +86,45 @@ fn furniture_and_case_fit_custom_sizes() {
 }
 
 #[test]
+fn chairs_and_tables_wear_covers() {
+    use stagecraft_geom::MaterialClass;
+    let mut e = Engine::new();
+    let top = create(&mut e, "prop.create", json!({"preset":"top12"}));
+    assert!(e.execute("prop.cover", json!({"ids":[top]})).is_err(), "a speaker has none");
+    for size in [None, Some([1800., 800., 740.]), Some([600., 600., 900.])] {
+        for preset in ["chair", "table"] {
+            let size = size.unwrap_or(if preset == "chair" { [470., 510., 860.] } else { [1800., 750., 740.] });
+            let id = create(&mut e, "prop.create", json!({"preset":preset,"size":size}));
+            let bare = mesh(e.doc(), &e.doc().objects[&id], Lod::Full);
+            e.execute("prop.cover", json!({"ids":[id]})).unwrap();
+            e.execute("prop.cover", json!({"ids":[id],"color":"#aa2233"})).unwrap();
+            e.execute("prop.cover", json!({"ids":[id]})).unwrap();
+            let worn = mesh(e.doc(), &e.doc().objects[&id], Lod::Full);
+            assert_eq!(worn.tint, Some([0xaa, 0x22, 0x33]), "covering again keeps the colour");
+            assert!((0..worn.triangle_count()).any(|t| worn.material_of(t) == MaterialClass::Masking));
+            for m in [&bare, &worn] {
+                let (lo, hi) = m.bounds().unwrap();
+                for i in 0..3 {
+                    assert!((hi[i] - lo[i] - size[i] as f32).abs() < 1.5, "{preset} {size:?}: {lo:?} {hi:?}");
+                }
+                assert!(m.is_watertight() && m.volume() > 0., "{preset}");
+                // The light falls on the outside. Smoothing may only tilt it at the thin hem.
+                let inwards = m.indices.as_chunks::<3>().0.iter().filter(|t| {
+                    let [a, b, c] = t.map(|i| glam::Vec3::from(m.positions[i as usize]));
+                    let n = t.map(|i| glam::Vec3::from(m.normals[i as usize])).iter().sum::<glam::Vec3>();
+                    (b - a).cross(c - a).dot(n) < 0.
+                });
+                assert!(inwards.count() * 50 < m.triangle_count(), "{preset}");
+            }
+            e.execute("prop.cover", json!({"ids":[id],"remove":true})).unwrap();
+            assert_eq!(mesh(e.doc(), &e.doc().objects[&id], Lod::Full).triangle_count(), bare.triangle_count());
+        }
+    }
+    let chair = create(&mut e, "prop.create", json!({"preset":"chair"}));
+    assert!(e.execute("prop.cover", json!({"ids":[chair],"color":"white"})).is_err());
+}
+
+#[test]
 fn manufacturer_replacement_aligns_socket_and_reuses_it_on_import() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("speaker.obj");

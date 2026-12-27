@@ -160,8 +160,8 @@ fn shade(s:Surface)->Finish{
         }else if grain==2. {
             base*=0.92+noise(p*0.004)*0.10+fine*0.06;
         }else if grain==3. {
-            let across=dot(p.xy,vec2f(-n.y,n.x));
-            base*=0.80+0.22*noise(vec3f(across*0.05,0.,p.z*0.001))+0.12*fine;
+            // The nap runs down. Following the normal instead would swirl it on round cloth.
+            base*=0.80+0.22*noise(p*vec3f(0.05,0.05,0.001))+0.12*fine;
         }else if grain==5. {
             base*=0.80+0.36*noise(p*vec3f(0.002,0.09,0.04));
         }
@@ -169,7 +169,8 @@ fn shade(s:Surface)->Finish{
     let key=normalize(vec3f(-0.45,-0.65,0.78));
     let diffuse=max(dot(n,key),0.);
     let rim=pow(1.-clamp(dot(n,eye),0.,1.),3.);
-    let sky=vec3f(0.56,0.67,0.91)*(0.26+0.23*n.z);
+    // Rooms are lit by their walls: only a hint of sky, or white cloth turns blue.
+    let sky=vec3f(0.65,0.665,0.70)*(0.26+0.23*n.z);
     let spec=pow(max(0.,dot(n,normalize(key+eye))),mix(145.,5.,rough*rough));
     let edge=max(dot(n,normalize(vec3f(0.5,0.8,0.25))),0.);
     let sheen=select(0.03,0.14,grain==3.);
@@ -262,15 +263,36 @@ struct Ray {
     @location(8) @interpolate(flat) face:f32,
     @location(9) @interpolate(flat) aperture:vec4f, // half dimensions in mm, diffuse flag, reduced resolution
     @location(10) @interpolate(flat) rotations:vec4f,
-    @location(11) @interpolate(flat) diffusion:vec3f, // frost, second gobo layer, reciprocal focus in mm
+    @location(11) @interpolate(flat) diffusion:vec4f, // frost, second gobo layer, reciprocal focus in mm, spread
     @location(12) @interpolate(flat) wheel:vec4f, // two offsets and adjacent layers
     @location(7) @interpolate(flat) optics: vec4f, // flux, field/beam, shadow layer, profile exponent
+}
+
+// A wash with an oblong front starts as wide as that front: its section is a circle
+// swept along the long side by half the length `diffusion.w` holds, negative when that
+// side is the second lens axis. The beam grows round with distance.
+fn long_side(right:vec3f,axis:vec3f,spread:f32)->vec3f{
+    return select(right,cross(axis,right),spread<0.);
+}
+// Offset from the nearest point of the sweep instead of the optical axis.
+fn swept(s:Ray,radial:vec3f)->vec3f{
+    let e=abs(s.diffusion.w);
+    if e==0. {return radial;}
+    let side=long_side(s.right_iris.xyz,s.axis.xyz,s.diffusion.w);
+    return radial-side*clamp(dot(radial,side),-e,e);
+}
+// Square of the radius of a circle with the area of the swept section.
+fn section(s:Ray,width:f32)->f32{
+    return width*(width+1.2732*0.001*abs(s.diffusion.w));
+}
+fn panel(aperture:vec4f,spread:f32)->bool{
+    return (aperture.z>0. || spread!=0.) && all(aperture.xy>vec2f(0.));
 }
 
 @vertex fn cone(@builtin(vertex_index) i:u32, @location(0) o: vec4f,
                 @location(1) a:vec4f, @location(2) power:f32, @location(3) face:f32,
                 @location(4) color_mask:vec4f, @location(5) right_iris:vec4f,@location(6) optics:vec4f, @location(7) aperture:vec4f,
-                @location(8) rotations:vec4f,@location(9) diffusion:vec3f,@location(10) wheel:vec4f) -> Ray {
+                @location(8) rotations:vec4f,@location(9) diffusion:vec4f,@location(10) wheel:vec4f) -> Ray {
     // The grid is offset below the imported scenery. Viewed from beneath,
     // a shell ending on that grid would draw in front of the deck bottom.
     // Terminate it on the deck itself, including its multisample boundary.
@@ -278,7 +300,9 @@ struct Ray {
     let floor_z = select(camera.eye_floor.w,camera.mirror.x,below && o.z>=camera.mirror.x);
     let h = max(o.z-floor_z,0.);
     let drop = -a.z - a.w*length(a.xy);
-    let extent = min(30000.,(h+o.w)/max(0.001,drop));
+    let e = abs(diffusion.w);
+    let side = long_side(right_iris.xyz,a.xyz,diffusion.w);
+    let extent = min(30000.,(h+o.w+e*abs(side.z))/max(0.001,drop));
     let u = normalize(cross(a.xyz,select(vec3f(0,0,1),vec3f(1,0,0),abs(a.z)>0.98)));
     let v = cross(a.xyz,u);
     var p:vec3f;
@@ -287,16 +311,17 @@ struct Ray {
         let uv = quad(i%6u);
         let angle = (f32(i/6u)+uv.x)*6.2831853/40.;
         let edge=(u*cos(angle)+v*sin(angle))*right_iris.w;
-        let end_t = min(extent,max(0.,h+edge.z*o.w)/max(0.0001,-a.z-edge.z*a.w));
+        let start = side*e*sign(dot(edge,side))+edge*o.w;
+        let end_t = min(extent,max(0.,h+start.z)/max(0.0001,-a.z-edge.z*a.w));
         let t = uv.y*end_t;
-        p = o.xyz + a.xyz*t + edge*(o.w+t*a.w);
+        p = o.xyz + a.xyz*t + start + edge*t*a.w;
     } else if i < 246u {
         kind = 1.;
         // Bound only the slice crossing the floor. Projecting the entire beam
         // onto it shades large empty rectangles under steeply tilted spots.
         let reach = -a.z+a.w*length(a.xy);
-        let start = max(0.,(h-o.w-0.5)/max(reach,0.00001));
-        let span = (o.w+extent*a.w)*sqrt(max(vec2f(0.),1.-a.xy*a.xy));
+        let start = max(0.,(h-o.w-e*abs(side.z)-0.5)/max(reach,0.00001));
+        let span = (o.w+extent*a.w)*sqrt(max(vec2f(0.),1.-a.xy*a.xy))+e*abs(side.xy);
         let lo = min(a.xy*start,a.xy*extent)-span;
         let hi = max(a.xy*start,a.xy*extent)+span;
         p = vec3f(o.xy+mix(lo,hi,quad(i-240u)),floor_z+0.5);
@@ -304,7 +329,7 @@ struct Ray {
     } else if i < 252u {
         kind = 2.;
         let uv = quad(i-246u)*2.-1.;
-        let area=aperture.z>0. && all(aperture.xy>vec2f(0.));
+        let area=panel(aperture,diffusion.w);
         let x=select(u,right_iris.xyz,area);
         let y=select(v,cross(a.xyz,x),area);
         let xy=uv*select(vec2f(o.w),aperture.xy,area);
@@ -316,9 +341,10 @@ struct Ray {
         let end = select(k%3u==1u,k%3u==2u,far);
         let angle = (f32((k%120u)/3u)+select(0.,1.,end))*6.2831853/40.;
         let edge=select(vec3f(0.),(u*cos(angle)+v*sin(angle))*right_iris.w,k%3u!=0u);
-        let end_t = min(extent,max(0.,h+edge.z*o.w)/max(0.0001,-a.z-edge.z*a.w));
+        let start = side*e*sign(dot(edge,side))+edge*o.w;
+        let end_t = min(extent,max(0.,h+start.z)/max(0.0001,-a.z-edge.z*a.w));
         let t=select(0.,end_t,far);
-        p = o.xyz + a.xyz*t + edge*(o.w+t*a.w);
+        p = o.xyz + a.xyz*t + start + edge*t*a.w;
     }
     return Ray(camera.projection*vec4f(p,1),p,o,a,power,kind,color_mask,right_iris,face,aperture,rotations,diffusion,wheel,optics);
 }
@@ -332,9 +358,10 @@ fn visibility(s:Ray,delta:vec3f,receiver:bool)->f32{
     if receiver && blocked(s.origin.xyz,delta) {return 0.;}
     let axis=s.axis.xyz;
     let t=dot(axis,delta);
-    let shift=s.origin.w/s.axis.w;
+    let lens=s.origin.w+abs(s.diffusion.w);
+    let shift=lens/s.axis.w;
     let near=shift+max(1.,s.face);
-    let r=max(0.001,s.origin.w+t*s.axis.w);
+    let r=max(0.001,lens+t*s.axis.w);
     let u=s.right_iris.xyz;
     let uv=0.5+0.5*vec2f(dot(delta,u),dot(delta,cross(axis,u)))/r;
     let reference=near/(shift+max(0.,t-max(2.,r*0.003)));
@@ -408,7 +435,7 @@ fn beam_profile(s:Ray,d:f32)->f32{
 fn spot(s:Ray,delta:vec3f,normal:vec3f,roughness:f32)->f32{
     let t = dot(delta,s.axis.xyz);
     if t<0. {return 0.;}
-    let radial = delta-t*s.axis.xyz;
+    let radial = swept(s,delta-t*s.axis.xyz);
     let r = s.origin.w+t*s.axis.w;
     let d = length(radial)/r;
     if d>=s.right_iris.w {return 0.;}
@@ -433,7 +460,7 @@ fn spot(s:Ray,delta:vec3f,normal:vec3f,roughness:f32)->f32{
         let lobe=pow(cosine,exponent)*(1.-smoothstep(0.55,1.,d));
         return s.optics.x*0.34*lobe*lit*extinction*incidence/(distance_m*distance_m+0.09);
     }
-    let energy=s.optics.x*0.26*extinction/(radius_m*radius_m+0.045);
+    let energy=s.optics.x*0.26*extinction/(section(s,radius_m)+0.045);
     // Focus keeps a flat, crisp footprint, but each emitter still pays
     // for the area it covers. A wide diffuser keeps its cosine lobe above.
     if camera.forward_mode.w==0. {return pattern*lit*energy*incidence;}
@@ -461,14 +488,15 @@ fn shell_density(p:vec3f)->f32{
     let delta = s.point-s.origin.xyz;
     let t = dot(delta,s.axis.xyz);
     if t<0. || s.point.z<camera.eye_floor.w { discard; }
-    let radial = delta-t*s.axis.xyz;
+    let radial = swept(s,delta-t*s.axis.xyz);
     let r = s.origin.w+t*s.axis.w;
     let focus = camera.forward_mode.w==0.;
     var glow:f32;
     if s.kind>1.5 {
         var d = length(radial)/s.origin.w;
-        if s.aperture.z>0. && all(s.aperture.xy>vec2f(0.)){
-            let p=abs(vec2f(dot(radial,s.right_iris.xyz),dot(radial,cross(s.axis.xyz,s.right_iris.xyz))))/s.aperture.xy;
+        if panel(s.aperture,s.diffusion.w){
+            let lens=delta-t*s.axis.xyz;
+            let p=abs(vec2f(dot(lens,s.right_iris.xyz),dot(lens,cross(s.axis.xyz,s.right_iris.xyz))))/s.aperture.xy;
             d=select(length(p),max(p.x,p.y),max(s.aperture.x,s.aperture.y)>min(s.aperture.x,s.aperture.y)*1.25);
         }
         let dir = normalize(camera.eye_floor.xyz-s.origin.xyz);
@@ -490,7 +518,7 @@ fn shell_density(p:vec3f)->f32{
         let width=(s.origin.w+t*s.axis.w/s.optics.y)*0.001;
         if focus {
             let contour=1.-smoothstep(0.,0.24,facing);
-            glow = s.optics.x*(0.045+0.32*contour)/(0.52+width*width);
+            glow = s.optics.x*(0.045+0.32*contour)/(0.52+section(s,width));
         } else {
             // Side-on path length is longest at the centre of the cone.
             let chord=sqrt(max(0.,1.-facing*facing));
@@ -504,7 +532,7 @@ fn shell_density(p:vec3f)->f32{
                 let mid=lateral*dot(radial,lateral);
                 mask=transmission(s,mid,r);
             }
-            glow = light*mask*0.34*shell_density(s.point)*angular*s.optics.x*exp(-0.000068*t)/(0.37+width*2.6+width*width);
+            glow = light*mask*0.34*shell_density(s.point)*angular*s.optics.x*exp(-0.000068*t)/(0.37+width*2.6+section(s,width));
         }
     }
     return vec4f(white*s.color_mask.rgb*glow*s.power,1.);
@@ -553,6 +581,55 @@ fn illuminate(s:Ray,p:vec2i,i:i32,ro:vec3f,rd:vec3f,z:f32)->vec3f {
 // native resolution, where the edges of the scenery are.
 @fragment fn surfaces(s:Ray) -> @location(0) vec4f { return transport(s,false,true,false); }
 
+// The part of a viewing ray inside a cone, from the lens on. Empty as (1, -1) * 1e9.
+const NOTHING=vec2f(1.e9,-1.e9);
+fn cone_span(ro:vec3f,rd:vec3f,axis:vec3f,lens:f32,cut:f32)->vec2f{
+    let axial=dot(rd,axis);
+    let offset=dot(ro,axis);
+    let radius=lens+offset*cut;
+    let a=1.-axial*axial*(1.+cut*cut);
+    let b=dot(ro,rd)-axial*(offset+radius*cut);
+    let c=dot(ro,ro)-offset*offset-radius*radius;
+    let discr=b*b-a*c;
+    if discr<=0. {return NOTHING;}
+    var span=vec2f(-1.e9,1.e9);
+    if abs(a)<0.000001 {
+        if b<0. { span.x=-c/(2.*b); }
+        else if b>0. { span.y=-c/(2.*b); }
+    } else {
+        let entry=(-b-sqrt(discr))/a;
+        let exit=(-b+sqrt(discr))/a;
+        if a>0. || axial>0. { span.x=entry; }
+        if a>0. || axial<0. { span.y=exit; }
+    }
+    return ahead(span,offset,axial);
+}
+// Keep where start + rate * distance is positive.
+fn ahead(span:vec2f,start:f32,rate:f32)->vec2f{
+    if abs(rate)<1.e-9 {return select(NOTHING,span,start>=0.);}
+    let at=-start/rate;
+    let kept=select(vec2f(span.x,min(span.y,at)),vec2f(max(span.x,at),span.y),rate>0.);
+    return select(NOTHING,kept,kept.y>kept.x);
+}
+// The swept beam is convex: a cone at either end and a wedge between them.
+fn beam_span(s:Ray,ro:vec3f,rd:vec3f,lens:f32,cut:f32)->vec2f{
+    let axis=s.axis.xyz;
+    let e=abs(s.diffusion.w);
+    if e==0. {return cone_span(ro,rd,axis,lens,cut);}
+    let side=long_side(s.right_iris.xyz,axis,s.diffusion.w);
+    let across=cross(axis,side);
+    var wedge=ahead(vec2f(-1.e9,1.e9),dot(ro,axis),dot(rd,axis));
+    wedge=ahead(wedge,e-dot(ro,side),-dot(rd,side));
+    wedge=ahead(wedge,e+dot(ro,side),dot(rd,side));
+    let width=lens+dot(ro,axis)*cut;
+    let rate=dot(rd,axis)*cut;
+    wedge=ahead(wedge,width-dot(ro,across),rate-dot(rd,across));
+    wedge=ahead(wedge,width+dot(ro,across),rate+dot(rd,across));
+    let near=cone_span(ro-side*e,rd,axis,lens,cut);
+    let far=cone_span(ro+side*e,rd,axis,lens,cut);
+    return vec2f(min(wedge.x,min(near.x,far.x)),max(wedge.y,max(near.y,far.y)));
+}
+
 fn transport(s:Ray,reduced:bool,receivers:bool,air:bool) -> vec4f {
     let eye = camera.eye_floor.xyz;
     let rd = normalize(s.point-eye);
@@ -560,19 +637,14 @@ fn transport(s:Ray,reduced:bool,receivers:bool,air:bool) -> vec4f {
     let axis = s.axis.xyz;
     let slope = s.axis.w;
     let axial = dot(rd,axis);
-    let offset = dot(ro,axis);
     // Integrate only the open iris. Its cut does not concentrate flux
     // like a zoom, so shading below still uses the original beam slope.
     let cut = slope*s.right_iris.w;
-    let radius = (s.origin.w+offset*slope)*s.right_iris.w;
-    let a = 1.-axial*axial*(1.+cut*cut);
-    let b = dot(ro,rd)-axial*(offset+radius*cut);
-    let c = dot(ro,ro)-offset*offset-radius*radius;
-    let discr = b*b-a*c;
+    let span = beam_span(s,ro,rd,s.origin.w*s.right_iris.w,cut);
 
     let dimensions=textureDimensions(depth);
     let factor=select(vec2f(1.),vec2f(dimensions)/vec2f(max(dimensions/2u,vec2u(1u))),reduced);
-    if discr<=0. { discard; }
+    if span.y<=max(0.,span.x) { discard; }
     let p=vec2i(s.clip.xy*factor);
     let samples=coverage(p);
     let depths=samples.depths;
@@ -596,19 +668,8 @@ fn transport(s:Ray,reduced:bool,receivers:bool,air:bool) -> vec4f {
        (camera.forward_mode.w<1.5 && s.aperture.z==0.) {
         return vec4f(tint*surface,depth_sample);
     }
-    var lo = 0.;
-    var hi = min(distance(s.point,eye),z);
-    if abs(a)<0.000001 {
-        if b<0. { lo=max(lo,-c/(2.*b)); }
-        else if b>0. { hi=min(hi,-c/(2.*b)); }
-    } else {
-        let entry = (-b-sqrt(discr))/a;
-        let exit = (-b+sqrt(discr))/a;
-        if a>0. || axial>0. { lo=max(lo,entry); }
-        if a>0. || axial<0. { hi=min(hi,exit); }
-    }
-    if axial>0. { lo=max(lo,-offset/axial); }
-    if axial<0. { hi=min(hi,-offset/axial); }
+    var lo = max(0.,span.x);
+    var hi = min(min(distance(s.point,eye),z),span.y);
     if rd.z>0. { lo=max(lo,(camera.eye_floor.w-eye.z)/rd.z); }
     if rd.z<0. { hi=min(hi,(camera.eye_floor.w-eye.z)/rd.z); }
     if hi<=lo {return vec4f(tint*surface,depth_sample);}
@@ -632,12 +693,13 @@ fn transport(s:Ray,reduced:bool,receivers:bool,air:bool) -> vec4f {
     for(var i=0;i<steps;i++){
         let p = eye+rd*(lo+(f32(i)+jitter)*step);
         let t = dot(p-s.origin.xyz,axis);
-        let radial = length(p-s.origin.xyz-axis*t)/(s.origin.w+t*slope);
-        let pattern=transmission(s,p-s.origin.xyz-axis*t,s.origin.w+t*slope);
+        let across = swept(s,p-s.origin.xyz-axis*t);
+        let radial = length(across)/(s.origin.w+t*slope);
+        let pattern=transmission(s,across,s.origin.w+t*slope);
         let energy=visibility(s,p-s.origin.xyz,false)*pattern;
         if energy>0. {
             let width=(s.origin.w+t*slope/s.optics.y)*0.001;
-            let attenuation=0.037*s.optics.x*exp(-0.000035*t)/(0.048+width*width);
+            let attenuation=0.037*s.optics.x*exp(-0.000035*t)/(0.048+section(s,width));
             var fog:f32;
             if steps==6 { fog=shell_density(p); } else { fog=density(p); }
             scatter += fog*beam_profile(s,radial)*attenuation*energy;

@@ -67,6 +67,12 @@ pub(super) fn register(r: &mut Registry) {
     r.add("hoist.create", Kind::Edit, "Create a chain hoist or rigging point", hoist);
     r.add("hoist.update", Kind::Edit, "Change capacity or weight of a hoist", hoist_update);
     r.add(
+        "hoist.sling",
+        Kind::Edit,
+        "Hang hoists on the beams above them with a round sling, or take the sling off",
+        hoist_sling,
+    );
+    r.add(
         "ceiling.create",
         Kind::Edit,
         "Create a ceiling or roof slope: a closed outline at a height, level or pitched",
@@ -964,7 +970,13 @@ fn hoist(ctx: &mut Ctx, a: HoistArgs) -> CmdResult {
     positive("capacity_kg", a.capacity_kg)?;
     non_negative("weight_kg", a.weight_kg)?;
     let p = Placement { position: a.position, ..Default::default() };
-    insert(ctx, a.common, "Hoist", p, ObjectKind::Hoist { capacity_kg: a.capacity_kg, weight_kg: a.weight_kg })
+    insert(
+        ctx,
+        a.common,
+        "Hoist",
+        p,
+        ObjectKind::Hoist { capacity_kg: a.capacity_kg, weight_kg: a.weight_kg, sling: None },
+    )
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -982,10 +994,48 @@ fn hoist_update(ctx: &mut Ctx, a: HoistUpdateArgs) -> CmdResult {
         non_negative("weight_kg", w)?;
     }
     let o = kind_mut(ctx, a.id, "hoist")?;
-    let ObjectKind::Hoist { capacity_kg, weight_kg } = &mut o.kind else { unreachable!() };
+    let ObjectKind::Hoist { capacity_kg, weight_kg, .. } = &mut o.kind else { unreachable!() };
     set(capacity_kg, a.capacity_kg);
     set(weight_kg, a.weight_kg);
     Ok(json!(o.kind))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SlingArgs {
+    /// Hoists. Default: the selection.
+    #[serde(default)]
+    ids: Vec<Id>,
+    /// Beams the sling goes around together. Default: the lowest above each hoist, with
+    /// a twin beside it.
+    #[serde(default)]
+    beams: Vec<Id>,
+    /// Height from the beams' underside to the upper hook, mm. Default: as much as the
+    /// sling is wide, at least 300; less where the hoist is close.
+    drop: Option<f64>,
+    /// `#RRGGBB`. Default black.
+    color: Option<String>,
+    /// Take the sling off: the chain just goes up again.
+    #[serde(default)]
+    remove: bool,
+}
+
+fn hoist_sling(ctx: &mut Ctx, a: SlingArgs) -> CmdResult {
+    opt_positive(&[("drop", a.drop)])?;
+    let color = color(a.color, "#1c1c1c")?;
+    let ids = if a.ids.is_empty() { ctx.selection().to_vec() } else { a.ids };
+    if ids.is_empty() {
+        return Err(CmdError::invalid_args("give hoists or select some"));
+    }
+    let mut list = Vec::new();
+    for id in ids {
+        kind_mut(ctx, id, "hoist")?;
+        let fitted = if a.remove { None } else { Some(crate::sling::fit(ctx.doc(), id, &a.beams, a.drop, &color)?) };
+        let (new, beams) = fitted.map_or((None, Vec::new()), |(s, b)| (Some(s), b));
+        list.push(json!({ "id": id, "sling": new, "beams": beams }));
+        let ObjectKind::Hoist { sling, .. } = &mut kind_mut(ctx, id, "hoist")?.kind else { unreachable!() };
+        *sling = new;
+    }
+    Ok(json!({ "hoists": list }))
 }
 
 // ---------------------------------------------------------------- ceilings

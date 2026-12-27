@@ -63,6 +63,32 @@ fn place_from_library_and_switch_in_panel() {
 }
 
 #[test]
+fn chairs_and_tables_are_covered_together_in_the_inspector() {
+    let mut e = Engine::new();
+    let mut place = |preset: &str, x: f64| {
+        e.execute("prop.create", json!({"preset":preset,"position":[x,0,0]})).unwrap()["id"].clone()
+    };
+    let (chair, table, case) = (place("chair", 0.), place("table", 2000.), place("flight_case", 5000.));
+    let mut h = Harness::builder()
+        .with_context_setup(stagecraft_ui::framework::install_headless)
+        .with_max_steps(12)
+        .with_size(vec2(1500., 1400.))
+        .build_ui_state(|ui, s: &mut Studio| s.show(ui), Studio::new(e));
+    let covered =
+        |h: &Harness<Studio>| h.state().engine.doc().objects.values().filter(|o| props::cover(o).is_some()).count();
+    h.state_mut().run("selection.set", json!({"ids":[chair, table]})).unwrap();
+    h.run_steps(5);
+    for expected in [2, 0] {
+        h.get_by_label("Fabric cover").click();
+        h.run_steps(4);
+        assert_eq!(covered(&h), expected);
+    }
+    h.state_mut().run("selection.set", json!({"ids":[chair, case]})).unwrap();
+    h.run_steps(5);
+    assert!(h.query_by_label("Fabric cover").is_none(), "a flight case takes none");
+}
+
+#[test]
 fn empty_group_and_combination_are_inspectable() {
     let mut h = Harness::builder()
         .with_context_setup(stagecraft_ui::framework::install_headless)

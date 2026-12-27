@@ -3,6 +3,7 @@
 
 use glam::{DAffine3, DVec3};
 use stagecraft_core::model::{Gather, MaskingRole, P2, SupportStyle, Understructure, parse_color};
+use stagecraft_core::sling::BODY_TOP;
 use stagecraft_core::{Object, ObjectKind, roof};
 
 use super::fabric::{self, CLOTH, Drape};
@@ -444,17 +445,46 @@ pub fn hoist_plan(w: &DAffine3, _obj: &Object, _style: &PlanStyle) -> Vec<PlanPr
     ]
 }
 
-pub fn hoist_mesh(_obj: &Object, lod: Lod) -> Mesh {
+/// The lower hook at the origin, the body lying above it with the chain bag beside, the
+/// chain, and what holds the upper hook.
+pub fn hoist_mesh(obj: &Object, lod: Lod) -> Mesh {
+    let ObjectKind::Hoist { sling, .. } = &obj.kind else { return Mesh::empty() };
+    let segs = if lod == Lod::Full { 12 } else { 6 };
     let mut m = Mesh::empty();
     m.set_material(MaterialClass::Metal);
-    m.cuboid(DVec3::new(-20.0, -20.0, 0.0), DVec3::new(20.0, 20.0, 120.0));
+    m.cuboid(DVec3::new(-20.0, -20.0, 0.0), DVec3::new(20.0, 20.0, 50.0));
     m.set_material(MaterialClass::Fixture);
-    m.cuboid(DVec3::new(-130.0, -130.0, 120.0), DVec3::new(130.0, 130.0, 520.0));
+    m.cuboid(DVec3::new(-110.0, -85.0, 50.0), DVec3::new(110.0, 85.0, BODY_TOP));
+    m.tube(DVec3::new(-230.0, 0.0, 135.0), DVec3::new(230.0, 0.0, 135.0), 78.0, segs * 2);
+    m.cuboid(DVec3::new(-115.0, -330.0, -300.0), DVec3::new(95.0, -165.0, 120.0));
     m.set_material(MaterialClass::Metal);
-    let segs = if lod == Lod::Full { 8 } else { 4 };
-    m.tube(DVec3::new(0.0, 0.0, 520.0), DVec3::new(0.0, 0.0, 1500.0), 10.0, segs);
+    let top = sling.as_ref().map_or(1500.0, |s| s.hook);
+    m.tube(DVec3::new(0.0, 0.0, BODY_TOP), DVec3::new(0.0, 0.0, top), 8.0, segs);
+    if let Some(s) = sling {
+        // Hook and shackle.
+        m.cuboid(DVec3::new(-16.0, -16.0, s.hook - 25.0), DVec3::new(16.0, 16.0, s.hook + 25.0));
+        m.set_material(MaterialClass::Masking);
+        m.tint = parse_color(&s.color);
+        let hook = DVec3::new(0.0, 0.0, s.hook);
+        // The sling lies on the wood, so half of it is outside the corners.
+        let mid = s.around.iter().map(|p| DVec3::from(*p)).sum::<DVec3>() / 4.0;
+        let corner = |p: &[f64; 3]| {
+            let d = DVec3::from(*p) - mid;
+            DVec3::from(*p)
+                + DVec3::new(d.x, d.y, 0.0).normalize_or_zero() * SLING_R
+                + DVec3::Z * d.z.signum() * SLING_R
+        };
+        let path: Vec<DVec3> = std::iter::once(hook).chain(s.around.iter().map(corner)).chain([hook]).collect();
+        for (a, b) in path.iter().zip(&path[1..]) {
+            let d = (*b - *a).normalize_or_zero() * SLING_R * 0.6;
+            m.tube(*a - d, *b + d, SLING_R, segs);
+        }
+    }
     m
 }
+
+/// Half the thickness of a round sling.
+const SLING_R: f64 = 18.0;
 
 // ---------------------------------------------------------------- ceilings
 

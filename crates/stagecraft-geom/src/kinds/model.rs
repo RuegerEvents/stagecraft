@@ -89,7 +89,7 @@ pub fn mesh_arc(doc: &Document, obj: &Object) -> Arc<Mesh> {
         return Arc::new(super::array::mesh(&a));
     }
     if let Some((p, size)) = stagecraft_core::props::spec(obj) {
-        return Arc::new(super::props::mesh(p, size));
+        return Arc::new(super::props::mesh(p, size, stagecraft_core::props::cover(obj)));
     }
     let parts = parts_of(obj);
     let key = parts_key(parts);

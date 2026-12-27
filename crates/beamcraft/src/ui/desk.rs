@@ -147,7 +147,8 @@ pub(super) fn tabs(ui: &mut Ui, mut current: usize, titles: &[&str]) -> usize {
     current
 }
 
-pub(super) fn fixtures(ui: &mut Ui, s: &mut Session, search: &str, selection: &mut Selection) -> bool {
+/// The fixtures the list shows for a search, in its order.
+fn rows<'a>(s: &'a Session, search: &str) -> Vec<(usize, &'a crate::rig::Unit)> {
     let query = search.trim().to_lowercase();
     let mut rows: Vec<_> = s
         .units
@@ -159,6 +160,11 @@ pub(super) fn fixtures(ui: &mut Ui, s: &mut Session, search: &str, selection: &m
         })
         .collect();
     rows.sort_by_key(|(_, u)| u.fid.parse::<u32>().unwrap_or(u32::MAX));
+    rows
+}
+
+pub(super) fn fixtures(ui: &mut Ui, s: &mut Session, search: &str, selection: &mut Selection) -> bool {
+    let rows = rows(s, search);
     let visible: Vec<_> = rows.iter().map(|(_, u)| u.uuid).collect();
     let mut pick = None;
     let all = ui
@@ -167,7 +173,7 @@ pub(super) fn fixtures(ui: &mut Ui, s: &mut Session, search: &str, selection: &m
                 .on_hover_text("Cmd/Ctrl-click to toggle · Shift-click for a range");
             ui.add_enabled(
                 !rows.is_empty(),
-                egui::Button::new(if query.is_empty() { "Select all" } else { "Select results" }).small(),
+                egui::Button::new(if search.trim().is_empty() { "Select all" } else { "Select results" }).small(),
             )
             .clicked()
         })
@@ -249,11 +255,9 @@ pub(super) fn fixtures(ui: &mut Ui, s: &mut Session, search: &str, selection: &m
     });
     if all {
         selection.all(visible);
+        selection.lead(s);
     } else if let Some(id) = pick {
-        selection.pick(&visible, id, ui.input(|i| i.modifiers));
-    }
-    if all || pick.is_some() {
-        s.selected = s.units.iter().position(|u| selection.primary() == Some(u.uuid));
+        selection.click(s, search, id, ui.input(|i| i.modifiers));
     }
     all || pick.is_some()
 }
@@ -319,8 +323,38 @@ fn rgb_index(a: &str) -> Option<usize> {
         _ => None,
     }
 }
+/// The filter that takes red, green or blue away.
+fn cmy_index(a: &str) -> Option<usize> {
+    ["ColorSub_C", "ColorSub_M", "ColorSub_Y"].iter().position(|c| *c == a)
+}
 fn extra(a: &str) -> bool {
     matches!(a, "ColorAdd_W" | "ColorRGB_White" | "ColorAdd_WW" | "ColorAdd_CW" | "ColorAdd_RY" | "ColorAdd_UV")
+}
+fn color_wheels(ui: &mut Ui, channels: &[fixture_runtime::Channel], raw: &[u32], edits: &mut Vec<(usize, u32)>) {
+    let wheels = || channels.iter().enumerate().filter(|(_, ch)| ch.color_slots().next().is_some());
+    let several = wheels().count() > 1;
+    for (n, (i, ch)) in wheels().enumerate() {
+        ui.strong(if several { format!("Color wheel {}", n + 1) } else { "Color wheel".into() });
+        // Split positions repeat a slot, so the name alone does not tell which one is set.
+        let current = ch.color_slots().map(|s| s.0).filter(|v| *v <= raw[i]).max();
+        ui.horizontal_wrapped(|ui| {
+            for (v, name, color) in ch.color_slots() {
+                let color = egui::Rgba::from_rgb(color.x, color.y, color.z);
+                let active = current == Some(v) && ch.slot_name(raw[i]) == Some(name);
+                let button = egui::Button::new("").fill(Color32::from(color)).min_size(vec2(22., 22.));
+                let r = ui.add(if active { button.stroke(Stroke::new(2., ACCENT)) } else { button });
+                r.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("Color {name} {v}"))
+                });
+                if r.on_hover_text(name).clicked() {
+                    edits.push((i, v));
+                }
+            }
+        });
+        if let Some(name) = ch.slot_name(raw[i]) {
+            ui.label(name);
+        }
+    }
 }
 fn gobo_image(ui: &Ui, ch: &fixture_runtime::Channel, v: u32, size: f32) -> egui::Image<'static> {
     let mask = ch.gobo_mask(v);
@@ -475,33 +509,14 @@ pub(super) fn controls(ui: &mut Ui, group: &mut [(stagecraft_mvr::Uuid, &mut Dev
             } else {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
-                    for (i, ch) in channels.iter().enumerate().filter(|(i, _)| matches!(attr(*i), "Color1" | "Color2"))
-                    {
-                        ui.strong("Color wheel");
-                        ui.horizontal_wrapped(|ui| {
-                            for (v, name, color) in ch.color_slots() {
-                                let color = egui::Rgba::from_rgb(color.x, color.y, color.z);
-                                let r =
-                                    ui.add(egui::Button::new("").fill(Color32::from(color)).min_size(vec2(22., 22.)));
-                                r.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::Role::Button,
-                                        ui.is_enabled(),
-                                        format!("Color {name} {v}"),
-                                    )
-                                });
-                                if r.on_hover_text(name).clicked() {
-                                    edits.push((i, v));
-                                }
-                            }
-                        });
-                        if let Some(name) = ch.slot_name(raw[i]) {
-                            ui.label(name);
-                        }
-                    }
+                    color_wheels(ui, channels, &raw, &mut edits);
                 });
             }
         });
+    }
+    // Beside the dimmer when there is room, else below the mixing colours.
+    if has_rgb || dim.is_none() {
+        color_wheels(ui, channels, &raw, &mut edits);
     }
     let crossfade = channels.iter().position(|ch| ch.cct_rgb_mix());
     for (i, ch) in channels.iter().enumerate() {
@@ -573,6 +588,9 @@ pub(super) fn controls(ui: &mut Ui, group: &mut [(stagecraft_mvr::Uuid, &mut Dev
                 "ColorMixMode" => "Color mix",
                 "Focus1" => "Focus",
                 "Frost1" => "Frost",
+                "ColorSub_C" => "Cyan",
+                "ColorSub_M" => "Magenta",
+                "ColorSub_Y" => "Yellow",
                 other => other,
             };
             ui.horizontal(|ui| {

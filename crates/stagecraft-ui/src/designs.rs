@@ -794,6 +794,30 @@ fn sets(ui: &mut Ui, s: &mut Studio) {
         s.ui.file_request = Some(FileRequest::ImportSet(name));
     }
 }
+/// The switch for stretch covers and tablecloths, for any number of chairs and tables.
+fn cover(ui: &mut Ui, s: &mut Studio, doc: &stagecraft_core::Document, ids: &[Id]) {
+    let objects: Vec<_> = ids.iter().filter_map(|id| doc.objects.get(id)).collect();
+    if !objects.iter().all(|o| props::spec(o).is_some_and(|(p, _)| p.coverable())) {
+        return;
+    }
+    let colors: Vec<_> = objects.iter().map(|o| props::cover(o)).collect();
+    ui.horizontal(|ui| {
+        let mut on = colors.iter().all(Option::is_some);
+        if ui.checkbox(&mut on, t("design.cover")).on_hover_text(t("design.cover_hint")).changed() {
+            let _ = s.run("prop.cover", json!({"ids":ids,"remove":!on}));
+        }
+        if let Some(mut rgb) = colors.iter().flatten().next().copied() {
+            let r = ui.color_edit_button_srgb(&mut rgb);
+            crate::widgets::name(&r, egui::Role::ColorWell, t("design.cover_color"));
+            if r.changed() {
+                let worn: Vec<_> = ids.iter().zip(&colors).filter(|(_, c)| c.is_some()).map(|(id, _)| id).collect();
+                let color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                let _ = s.run("prop.cover", json!({"ids":worn,"color":color}));
+            }
+        }
+    });
+}
+
 pub fn selection(ui: &mut Ui, s: &mut Studio) {
     let ids = s.engine.selection().to_vec();
     let doc = s.engine.doc().clone();
@@ -812,6 +836,7 @@ pub fn selection(ui: &mut Ui, s: &mut Studio) {
             }
         }
     });
+    cover(ui, s, &doc, &ids);
     if ids.len() != 1 {
         return;
     }

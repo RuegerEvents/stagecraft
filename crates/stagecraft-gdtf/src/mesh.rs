@@ -155,12 +155,22 @@ fn push(
     }
     if let GeometryKind::Reference { geometry, .. } = &g.kind {
         // A reference: instantiate the template with the reference's name, position
-        // and (optionally) model. The template's own Position is not applied.
+        // and (optionally) model. The template's own Position applies within the
+        // reference: files shift all lenses of a head to its front that way.
         if let Some(t) = ft.top_geometry(geometry)
             && !matches!(t.kind, GeometryKind::Reference { .. })
         {
             let model = g.model.clone().or_else(|| t.model.clone());
-            push(ft, t, parent, Some(&g.name), Some((&g.name, g.position, model)), parent_path, out, depth + 1);
+            push(
+                ft,
+                t,
+                parent,
+                Some(&g.name),
+                Some((&g.name, g.position * t.position, model)),
+                parent_path,
+                out,
+                depth + 1,
+            );
         }
         return;
     }

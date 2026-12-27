@@ -268,6 +268,35 @@ fn synthetic_round_trip_is_stable_and_deterministic() {
 }
 
 #[test]
+fn a_sling_keeps_its_colour_to_itself() {
+    stagecraft_geom::install();
+    let mut e = Engine::new();
+    run(
+        &mut e,
+        "beam.create",
+        json!({ "start": [-2000, 0, 6000], "end": [2000, 0, 6000], "width": 200, "height": 300 }),
+    );
+    let h = id(&run(&mut e, "hoist.create", json!({ "position": [0, 0, 5000] })));
+    run(&mut e, "hoist.sling", json!({ "ids": [h], "color": "#b3a06c" }));
+    let tmp = tempfile::tempdir().unwrap();
+    let finishes = |e: &mut Engine| {
+        let path = tmp.path().join("h.mvr");
+        run(e, "mvr.export", json!({ "path": path }));
+        let f = stagecraft_mvr::read_mvr(&std::fs::read(&path).unwrap()).unwrap();
+        let o = f.mvr.scene.geometry_instances().into_iter().find(|g| g.object.to_string() == h.to_string()).unwrap();
+        let glb = f.mvr.resources.get(f.mvr.resources.resolve(&o.file_name).unwrap()).unwrap();
+        let (_, surfaces) = stagecraft_gdtf::models::gltf::load_scene(glb).unwrap();
+        surfaces.iter().map(|s| (s.name.clone(), s.vertices.len())).collect::<Vec<_>>()
+    };
+    let s = finishes(&mut e);
+    assert_eq!(s.iter().filter(|s| s.0.ends_with("finish")).count(), 1, "{s:?}");
+    assert!(s.iter().any(|s| s.0 == "StageCraft cloth finish") && s.iter().any(|s| s.0 == "StageCraft metal"), "{s:?}");
+    // A finish on the hoist paints the motor; the cloth keeps its own colour.
+    run(&mut e, "object.set_attrs", json!({ "ids": [h], "attrs": { "model.color": "#202020" } }));
+    assert!(finishes(&mut e).iter().all(|s| s.0.ends_with("finish")));
+}
+
+#[test]
 fn model_import_reads_obj_and_glb() {
     let tmp = tempfile::tempdir().unwrap();
     // A 2 × 1 × 0.5 m box in metres, y-up as OBJ files usually are.

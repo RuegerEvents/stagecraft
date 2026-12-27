@@ -42,6 +42,22 @@ catalog! {
 "plant_l","Potted plant L",[1100.,1100.,2100.];
 ]
 }
+/// Attribute with the `#rrggbb` colour of a prop's fabric cover.
+pub const COVER: &str = "prop.cover";
+
+impl Preset {
+    /// Takes a fabric cover: a stretch cover over a chair, a cloth over a table.
+    pub fn coverable(&self) -> bool {
+        matches!(self.key, "chair" | "table")
+    }
+}
+
+/// The colour of the fabric cover a prop wears.
+pub fn cover(o: &Object) -> Option<[u8; 3]> {
+    spec(o).filter(|(p, _)| p.coverable())?;
+    crate::model::parse_color(o.attrs.get(COVER)?)
+}
+
 pub fn spec(o: &Object) -> Option<(&'static Preset, P3)> {
     let ObjectKind::Model { parts, bounds: [a, b] } = &o.kind else { return None };
     if !parts.is_empty() {

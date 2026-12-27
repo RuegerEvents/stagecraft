@@ -53,9 +53,10 @@ impl Buffers {
 struct Entry {
     kind: ObjectKind,
     profile: Option<String>,
-    preset: Option<&'static str>,
+    /// Library model and its cover.
+    preset: Option<(&'static str, Option<[u8; 3]>)>,
     array: Option<String>,
-    model_color: Option<u32>,
+    model_color: Option<[u8; 3]>,
     lod: Lod,
     world: DAffine3,
     mesh: Mesh,
@@ -161,14 +162,10 @@ impl Scene {
             let obj = &doc.objects[id];
             let world = stagecraft_core::geom::world(doc, *id).unwrap_or(DAffine3::IDENTITY);
             let profile = stagecraft_core::patch::fixture_type(doc, obj).map(|ft| &ft.asset);
-            let preset = stagecraft_core::props::spec(obj).map(|(p, _)| p.key);
+            let preset = stagecraft_core::props::spec(obj).map(|(p, _)| (p.key, stagecraft_core::props::cover(obj)));
             let array = obj.attrs.get(stagecraft_core::array::ATTR);
             // Any object may carry its own opaque sRGB finish, as in the MVR export.
-            let model_color = obj
-                .attrs
-                .get("model.color")
-                .and_then(|v| stagecraft_core::model::parse_color(v))
-                .map(|[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b));
+            let model_color = obj.attrs.get("model.color").and_then(|v| stagecraft_core::model::parse_color(v));
             if let Some(e) = self.entries.get(id)
                 && e.preset == preset
                 && e.model_color == model_color
@@ -217,13 +214,12 @@ impl Scene {
             let m = &e.mesh;
             let mut material = vec![0u32; m.positions.len()];
             for g in &m.groups {
+                let code = m.color_of(g.material, e.model_color).map_or_else(
+                    || g.material.index(),
+                    |[r, g, b]| TINT_FLAG | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b),
+                );
                 for &i in &m.indices[g.start as usize..(g.start + g.count) as usize] {
-                    material[i as usize] = match m.tint {
-                        Some([r, gr, b]) if g.material.tintable() => {
-                            TINT_FLAG | u32::from(r) << 16 | u32::from(gr) << 8 | u32::from(b)
-                        }
-                        _ => e.model_color.map_or_else(|| g.material.index(), |rgb| TINT_FLAG | rgb),
-                    };
+                    material[i as usize] = code;
                 }
             }
             vertices.extend(m.positions.iter().zip(&m.normals).zip(material).map(|((p, n), material)| Vertex {

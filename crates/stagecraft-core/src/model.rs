@@ -15,6 +15,17 @@ pub type P2 = [f64; 2];
 /// A point in space, mm.
 pub type P3 = [f64; 3];
 
+/// A round sling around beams, in the hoist's frame, mm (made by `hoist.sling`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sling {
+    /// Height of the hoist's upper hook above its lower one.
+    pub hook: f64,
+    /// The corners it goes around: up one side, over the top, down the other.
+    pub around: [P3; 4],
+    /// `#RRGGBB`.
+    pub color: String,
+}
+
 /// Pan and tilt of a fixture, degrees; 0/0 is the pose its GDTF is drawn in, beam
 /// straight down ([`stagecraft_gdtf::Aim`] has the directions).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -629,7 +640,13 @@ pub enum ObjectKind {
         weight_kg: f64,
     },
     /// A chain hoist or rigging point. Origin: the hook; the body is above it.
-    Hoist { capacity_kg: f64, weight_kg: f64 },
+    Hoist {
+        capacity_kg: f64,
+        weight_kg: f64,
+        /// How its upper hook hangs on the building; `None` = a chain going up.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sling: Option<Sling>,
+    },
     /// A ceiling or roof: a closed outline at the placement's z (its underside),
     /// `thickness` up from there, level or pitched by `slope`.
     Ceiling {

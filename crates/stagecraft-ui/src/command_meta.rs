@@ -296,6 +296,7 @@ pub static META: &[Meta] = &[
     m("variant.forget", Library, "copy").hidden(),
     m("variant.list", Library, "copy").hidden(),
     m("prop.replace", Library, "copy").hidden(),
+    m("prop.cover", Library, "copy").sel(&["model"]),
     m("model.import", File, "file-input").hidden(),
     m("sheet.export_pdf", File, "printer").hidden(),
     // Edit
@@ -465,6 +466,7 @@ pub static META: &[Meta] = &[
     m("batten.list", Rigging, "list").hidden(),
     m("hoist.create", Rigging, "hoist"),
     m("hoist.update", Rigging, "hoist").one(&["hoist"]),
+    m("hoist.sling", Rigging, "hoist").sel(&["hoist"]),
     m("support.create", Rigging, "support"),
     m("support.update", Rigging, "support").one(&["support"]),
     m("mount.rehang", Rigging, "weight").hidden(),

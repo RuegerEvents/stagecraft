@@ -150,17 +150,36 @@ pub fn set_document(title: &str, path: Option<&Path>, edited: bool) {
     let _ = (title, path, edited);
 }
 
-/// Install the Finder callback before AppKit delivers the launch document.
+/// Install the Finder callback before AppKit delivers the launch document. Quitting (Cmd-Q,
+/// the Dock, an Apple event) asks the window to close, so unsaved edits are not lost.
 pub fn run_native(
     name: &str,
     options: eframe::NativeOptions,
     creator: eframe::AppCreator<'static>,
 ) -> Result<(), String> {
-    let events =
-        winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build().map_err(|e| e.to_string())?;
+    let mut events = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::EventLoopBuilderExtMacOS::with_close_requested_on_terminate(&mut events, true);
+    let events = events.build().map_err(|e| e.to_string())?;
     install_delegate();
     let mut app = eframe::create_native(name, options, creator, &events);
     events.run_app(&mut app).map_err(|e| e.to_string())
+}
+
+/// Call in `App::logic` with whether there are unsaved edits: keeps a window that was asked to
+/// close open and brings it to the front, and returns true if the app has to ask about them.
+/// `App::ui` is too late: it does not run while the window is covered or minimized, and the
+/// window would close without a question.
+pub fn hold_close(ctx: &egui::Context, unsaved: bool) -> bool {
+    let hold = unsaved && ctx.input(|i| i.viewport().close_requested());
+    if hold {
+        for command in
+            [egui::ViewportCommand::CancelClose, egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus]
+        {
+            ctx.send_viewport_cmd(command);
+        }
+    }
+    hold
 }
 
 /// Single-document editors use the same open and discard flow for Finder and drops.

@@ -51,6 +51,9 @@ UX. Commits are GPG-signed.
   `crates/stagecraft-core/catalog/`, embedded; `catalog::extend`/`load_dir` merge
   user files (the app reads `<data dir>/StageCraft/catalog/*.json`). Load sums
   (`load.rs`, `load.report`) need them, which is why they live in core.
+  `sling.rs` fits a hoist's round sling around beams (`hoist.sling`).
+  Library props (`props.rs`) are parametric; chairs and tables take a fabric cover (`prop.cover`).
+  `MaterialClass::export_name` names materials in exported GLBs; BeamCraft reads them (`material.rs`).
   `lift.rs` works out what each hoist carries from where its hook sits; read a load through
   `load_of`/`Index::carried`, limits through `load::limit`.
 

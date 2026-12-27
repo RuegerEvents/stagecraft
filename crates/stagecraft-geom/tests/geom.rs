@@ -489,6 +489,16 @@ fn battens_platforms_and_hoists_draw_their_symbols() {
     assert_eq!(hits, vec![p]);
     let h = id(&run(&mut e, "hoist.create", json!({ "position": [0, 0, 9000] })));
     assert_eq!(pick(e.doc(), all(&e), [10.0, 10.0], 50.0, &PlanStyle::default()), Some(h));
+    // With a sling the chain ends at the hook and the sling reaches over the beam.
+    let top = |e: &Engine| mesh(e.doc(), &e.doc().objects[&h], Lod::Full).bounds().unwrap().1[2];
+    assert!((top(&e) - 1500.0).abs() < 1.0);
+    run(
+        &mut e,
+        "beam.create",
+        json!({ "start": [-2000, 50, 10000], "end": [2000, 50, 10000], "width": 200, "height": 300 }),
+    );
+    run(&mut e, "hoist.sling", json!({ "ids": [h] }));
+    assert!((1150.0..1220.0).contains(&top(&e)), "{}", top(&e));
 }
 
 #[test]

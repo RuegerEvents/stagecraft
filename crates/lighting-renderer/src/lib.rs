@@ -132,8 +132,9 @@ struct Light {
     optics: [f32; 4],
     aperture: [f32; 4],
     rotations: [f32; 4],
-    /// Frost, second gobo layer and the reciprocal of the sharp distance in mm.
-    diffusion: [f32; 3],
+    /// Frost, second gobo layer, the reciprocal of the sharp distance in mm and the
+    /// spread of an oblong front ([`emission::Aperture::start`]).
+    diffusion: [f32; 4],
     wheel: [f32; 4],
 }
 
@@ -181,7 +182,10 @@ impl Finish {
 
 pub struct Model {
     pub finish: Finish,
-    surface: Option<bounce::SurfaceIndex>,
+    /// Triangles of each part by its transform index, for pointer rays and the bounce.
+    surfaces: Vec<(usize, bounce::SurfaceIndex)>,
+    /// Static scenery takes part in the diffuse bounce, fixtures do not.
+    scenery: bool,
     parts: Vec<Part>,
     faces: Vec<emission::Aperture>,
 }
@@ -220,8 +224,15 @@ impl Part {
     }
 }
 impl Model {
-    pub fn hit_distance(&self, placement: Mat4, eye: Vec3, direction: Vec3) -> Option<f32> {
-        self.surface.as_ref()?.distance(placement.inverse(), eye, direction)
+    /// First hit on the model as this instance is posed, by every part of it.
+    pub fn hit_distance(&self, instance: &Instance<'_>, eye: Vec3, direction: Vec3) -> Option<f32> {
+        self.surfaces
+            .iter()
+            .filter_map(|(part, s)| {
+                let world = instance.placement * *instance.state.transforms.get(*part)?;
+                s.distance(world.inverse(), eye, direction)
+            })
+            .min_by(f32::total_cmp)
     }
 
     pub fn scenery(device: &wgpu::Device, m: &stagecraft_gdtf::Mesh) -> Self {
@@ -230,19 +241,22 @@ impl Model {
     pub fn painted(device: &wgpu::Device, m: &stagecraft_gdtf::Mesh, paint: &[Paint]) -> Self {
         Self {
             finish: Finish::default(),
-            surface: Some(bounce::SurfaceIndex::new(m, paint)),
+            surfaces: vec![(0, bounce::SurfaceIndex::new(m, paint))],
+            scenery: true,
             parts: vec![Part::upload(device, 0, m, paint)],
             faces: vec![],
         }
     }
     pub fn new(device: &wgpu::Device, mesh: &FixtureMesh) -> Self {
         let mut parts = Vec::new();
+        let mut surfaces = Vec::new();
         for (index, part) in mesh.parts.iter().enumerate() {
             let Some(m) = part.mesh.as_ref().filter(|m| !m.is_empty()) else { continue };
             parts.push(Part::upload(device, index, m, &[]));
+            surfaces.push((index, bounce::SurfaceIndex::new(m, &[])));
         }
         let faces = mesh.parts.iter().map(emission::Aperture::from_part).collect();
-        Self { finish: Finish::default(), parts, faces, surface: None }
+        Self { finish: Finish::default(), parts, faces, surfaces, scenery: false }
     }
 }
 
@@ -705,7 +719,7 @@ impl Renderer {
         let light_layout = [Some(VertexBufferLayout {
             array_stride: size_of::<Light>() as u64,
             step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32,3=>Float32,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x3,10=>Float32x4],
+            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32,3=>Float32,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4],
         })];
         let light = pipeline("cone", "haze", &light_layout, true, false);
         let mirror_light = pipeline("cone", "haze", &light_layout, true, true);
@@ -877,11 +891,14 @@ impl Renderer {
                         && second < 0.
                         && b.prism.is_none()
                         && b.iris == 1.;
+                    // A diffuse front shines as a whole already.
+                    let (radius, spread) =
+                        if diffuse { (b.radius_mm.clamp(1., 500.), 0.) } else { lens.start(b.radius_mm) };
                     let flux = (b.flux_lm / 12000.).clamp(0., 100.);
                     let mut light = Light {
                         aperture: [lens.half[0], lens.half[1], f32::from(diffuse), 0.],
                         optics: [flux, edge, -1., (std::f32::consts::LOG2_10.ln() / edge.ln()).clamp(1.5, 12.)],
-                        origin_radius: origin.extend(b.radius_mm.clamp(1., 500.)).to_array(),
+                        origin_radius: origin.extend(radius).to_array(),
                         direction_slope: dir.extend(slope * edge).to_array(),
                         intensity,
                         face_mm: lens.face,
@@ -893,6 +910,7 @@ impl Renderer {
                             b.frost,
                             second,
                             b.focus_mm.filter(|_| settings.mode != Mode::Focus).map_or(0., |d| 1. / d.max(100.)),
+                            spread,
                         ],
                         wheel,
                     };

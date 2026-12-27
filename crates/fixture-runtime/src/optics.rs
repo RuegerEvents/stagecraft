@@ -240,7 +240,8 @@ impl Default for Optics {
     }
 }
 
-fn wheel(attr: &str, prefix: &str) -> bool {
+/// `prefix` and a number, however many of them a fixture has.
+pub(crate) fn wheel(attr: &str, prefix: &str) -> bool {
     attr.strip_prefix(prefix).is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 

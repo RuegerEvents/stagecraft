@@ -56,7 +56,20 @@ pub fn install() {
         if m.is_empty() {
             return None;
         }
-        let tint = obj.attrs.get("model.color").and_then(|s| stagecraft_core::model::parse_color(s)).or(m.tint);
-        Some(stagecraft_core::mvr::ExportMesh { tint, positions: m.positions, normals: m.normals, indices: m.indices })
+        let finish = obj.attrs.get("model.color").and_then(|s| stagecraft_core::model::parse_color(s));
+        let finishes = m
+            .groups
+            .iter()
+            .map(|g| {
+                let color = m.color_of(g.material, finish);
+                (g.count, stagecraft_core::mvr::Finish { material: g.material.export_name(), color })
+            })
+            .collect();
+        Some(stagecraft_core::mvr::ExportMesh {
+            finishes,
+            positions: m.positions,
+            normals: m.normals,
+            indices: m.indices,
+        })
     }));
 }

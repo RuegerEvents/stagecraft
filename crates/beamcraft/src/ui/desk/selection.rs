@@ -1,4 +1,4 @@
-use super::{Device, Session, Ui, extra, rgb_index, wheel, write};
+use super::{Device, Session, Ui, cmy_index, extra, rgb_index, wheel, write};
 use stagecraft_mvr::Uuid;
 
 #[derive(Default)]
@@ -33,6 +33,16 @@ impl Selection {
     pub(super) fn all(&mut self, ids: Vec<Uuid>) {
         self.ids = ids;
         self.anchor = self.primary();
+    }
+    /// Make the first selected fixture the session's own selection.
+    pub(super) fn lead(&self, s: &mut Session) {
+        s.selected = s.units.iter().position(|u| self.primary() == Some(u.uuid));
+    }
+    /// A click on a fixture, in the list or in the view: ranges follow the list as shown.
+    pub(in crate::ui) fn click(&mut self, s: &mut Session, search: &str, id: Uuid, m: egui::Modifiers) {
+        let visible: Vec<_> = super::rows(s, search).iter().map(|(_, u)| u.uuid).collect();
+        self.pick(&visible, id, m);
+        self.lead(s);
     }
     pub(super) fn pick(&mut self, visible: &[Uuid], id: Uuid, m: egui::Modifiers) {
         let toggle = m.command || m.ctrl;
@@ -134,6 +144,8 @@ pub(super) struct Mix {
     pub(super) dim: Option<usize>,
     emitters: Vec<usize>,
     ratios: Vec<f32>,
+    /// Cyan, magenta and yellow filters, used when there are no colour emitters.
+    filters: Option<[usize; 3]>,
     pub(super) intensity: f32,
     pub(super) rgb: Option<[f32; 3]>,
 }
@@ -160,7 +172,12 @@ impl Mix {
                 [Some(r), Some(g), Some(b)] => Some([r, g, b]),
                 _ => None,
             };
-        Self { dim, emitters, ratios, intensity: dim.map_or(peak, |i| level(d, i)), rgb }
+        let filters = match [0, 1, 2].map(|n| (0..channels.len()).find(|&i| cmy_index(attr(i)) == Some(n))) {
+            [Some(c), Some(m), Some(y)] if rgb.is_none() => Some([c, m, y]),
+            _ => None,
+        };
+        let rgb = rgb.or_else(|| filters.map(|f| f.map(|i| 1. - level(d, i))));
+        Self { dim, emitters, ratios, filters, intensity: dim.map_or(peak, |i| level(d, i)), rgb }
     }
     pub(super) fn apply(
         &self,
@@ -168,11 +185,18 @@ impl Mix {
         id: Uuid,
         d: &mut Device,
         dimmer: Option<f32>,
-        rgb: Option<[f32; 3]>,
+        mut rgb: Option<[f32; 3]>,
         error: &mut Option<String>,
     ) {
         if let (Some(i), Some(v)) = (self.dim, dimmer) {
             write(d, i, v, error);
+        }
+        if let Some(filters) = self.filters
+            && let Some(rgb) = rgb.take()
+        {
+            for (i, v) in filters.into_iter().zip(rgb) {
+                write(d, i, 1. - v, error);
+            }
         }
         if rgb.is_none() && self.dim.is_some() {
             return;
@@ -243,7 +267,10 @@ fn group_controls(ui: &mut Ui, group: &mut [(Uuid, &mut Device)], error: &mut Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     #[test]
     fn shift_range_uses_filtered_order_and_command_toggles() {
         let s = Session::demo();
@@ -291,6 +318,81 @@ mod tests {
             assert_eq!(u.device.as_ref().map(|d| &d.frame), want.as_ref());
         }
         assert!(h.state().show.dirty);
+    }
+    /// A discharge head: a dimmer, CMY filters and three colour wheels, no emitters.
+    fn subtractive() -> Session {
+        let mut s = Session::demo();
+        let source = s.units[0].device.as_ref().unwrap();
+        let mut file = (*source.file).clone();
+        let mode = file.fixture.modes.iter_mut().find(|m| m.name == source.mode).unwrap();
+        mode.channels.retain(|c| !c.logical_channels[0].attribute.starts_with("ColorAdd"));
+        let wheel = mode.channels.iter().find(|c| c.logical_channels[0].attribute == "Color1").unwrap().clone();
+        for (n, offset) in [("Color2", 101), ("Color3", 102)] {
+            let mut c = wheel.clone();
+            c.offsets = vec![offset];
+            c.initial_function = None;
+            c.logical_channels[0].attribute = n.into();
+            for f in &mut c.logical_channels[0].functions {
+                f.attribute = n.into();
+            }
+            mode.channels.push(c);
+        }
+        let mode = mode.name.clone();
+        let device = Device::for_mode(std::sync::Arc::new(file), &mode).unwrap();
+        s.units.truncate(2);
+        for u in &mut s.units {
+            u.device = Some(device.clone());
+        }
+        s
+    }
+    #[test]
+    fn the_colour_picker_drives_cmy_filters() {
+        let mut s = subtractive();
+        let mut error = None;
+        egui::__run_test_ui(|ui| {
+            let (id, d) = (s.units[0].uuid, s.units[0].device.as_mut().unwrap());
+            Mix::read(ui, id, d).apply(ui, id, d, Some(0.5), Some([1., 0.25, 0.]), &mut error);
+            let mix = Mix::read(ui, id, d);
+            assert!(mix.rgb.unwrap().iter().zip([1., 0.25, 0.]).all(|(a, b)| (a - b).abs() < 0.01), "{:?}", mix.rgb);
+            assert!((mix.intensity - 0.5).abs() < 0.01, "filters are no dimmer");
+            let level = |a: &str| level(d, d.runtime.channels.iter().position(|c| c.patch.attribute == a).unwrap());
+            assert!(level("ColorSub_C") < 0.01 && (level("ColorSub_M") - 0.75).abs() < 0.01);
+            assert!(level("ColorSub_Y") > 0.99);
+        });
+        assert!(error.is_none());
+    }
+    #[test]
+    fn every_colour_wheel_is_offered_beside_the_picker() {
+        let s = subtractive();
+        let mut selection = Selection::default();
+        selection.all(s.units.iter().map(|u| u.uuid).collect());
+        let d = s.units[0].device.as_ref().unwrap();
+        let index = d.runtime.channels.iter().position(|c| c.patch.attribute == "Color3").unwrap();
+        let (raw, _, tint) = d.runtime.channels[index].color_slots().last().unwrap();
+        assert_ne!(tint, glam::Vec3::ONE);
+        let mut h = Harness::builder().with_size(egui::vec2(330., 1400.)).build_ui_state(
+            move |ui, s: &mut Session| {
+                let mut err = None;
+                selection.edit(ui, s, &mut err);
+                assert!(err.is_none());
+            },
+            s,
+        );
+        h.run_steps(4);
+        for label in ["Color", "Color wheel 1", "Color wheel 2", "Color wheel 3", "Cyan", "Magenta", "Yellow"] {
+            assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+        }
+        h.get_all_by_role(egui::Role::Button)
+            .rfind(|b| {
+                b.accesskit_node().label().is_some_and(|l| l.starts_with("Color ") && l.ends_with(&format!(" {raw}")))
+            })
+            .unwrap()
+            .click();
+        h.run_steps(4);
+        for u in &h.state().units {
+            let d = u.device.as_ref().unwrap();
+            assert_eq!(d.runtime.channels[index].read(&d.breaks()).unwrap(), raw);
+        }
     }
     #[test]
     fn matching_heads_share_gobo_picker_without_copying_position() {

@@ -21,6 +21,22 @@ impl Aperture {
             wash: matches!(b.beam_type.as_str(), "Wash" | "Rectangle"),
         }
     }
+    /// Where the beam starts, in mm: the radius of a circle and how far it is swept either
+    /// way along the long side, negative along the second axis. `radius` is GDTF's
+    /// `BeamRadius`. A wash shines from its lens instead when that is oblong, or smaller:
+    /// files give the radius of the whole head to each of its cells.
+    pub fn start(self, radius: f32) -> (f32, f32) {
+        let radius = radius.clamp(1., 500.);
+        let [x, y] = self.half;
+        let (long, short) = (x.max(y), x.min(y));
+        if !self.wash || short < 1. {
+            (radius, 0.)
+        } else if long > short * 1.25 {
+            (short, (long - short).copysign(x - y))
+        } else {
+            (radius.min(long), 0.)
+        }
+    }
     pub fn diffuse(self, angle: f32) -> bool {
         self.glow || (self.wash && angle >= 80.)
     }
@@ -72,12 +88,13 @@ impl Light {
             if d.dot(axis.truncate()).abs() > 5. {
                 return None;
             }
-            radius = radius.max(d.length() + cell.origin_radius[3]);
+            radius = radius.max(d.length() + cell.origin_radius[3] + cell.diffusion[3].abs());
         }
         if radius > 175. {
             return None;
         }
         light.origin_radius = center.extend(radius).to_array();
+        light.diffusion[3] = 0.;
         light.optics[0] = flux;
         // The individual lenses have displaced penumbras. Extend the
         // tail of the combined profile, preserving its half-power angle.
@@ -125,11 +142,22 @@ mod tests {
     use bytemuck::Zeroable;
 
     #[test]
+    fn an_oblong_wash_starts_as_wide_as_its_front() {
+        let lens = |half, wash| Aperture { half, wash, ..Default::default() };
+        assert_eq!(lens([192.5, 71.], true).start(50.), (71., 121.5));
+        assert_eq!(lens([71., 192.5], true).start(50.), (71., -121.5));
+        assert_eq!(lens([112., 99.], true).start(110.), (110., 0.), "nearly round keeps the beam radius");
+        assert_eq!(lens([20., 20.], true).start(85.), (20., 0.), "a cell is no larger than its lens");
+        assert_eq!(lens([192.5, 71.], false).start(50.), (50., 0.), "projecting optics have one lens");
+        assert_eq!(lens([0., 0.], true).start(50.), (50., 0.));
+    }
+
+    #[test]
     fn small_array_keeps_flux_and_respects_individual_programming() {
         let cell = Light {
             direction_slope: [0., 0., -1., 0.22],
             color_mask: [0.3, 0., 1., -1.],
-            diffusion: [0., -1., 0.],
+            diffusion: [0., -1., 0., 0.],
             wheel: [-1.; 4],
             right_iris: [1., 0., 0., 1.],
             optics: [0.125, 1.1, -1., 4.],

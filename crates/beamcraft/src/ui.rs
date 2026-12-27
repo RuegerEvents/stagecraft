@@ -17,6 +17,10 @@ struct Group {
     units: Vec<usize>,
 }
 
+fn rigid() -> State {
+    State { channels: vec![], transforms: vec![glam::Mat4::IDENTITY], beams: vec![] }
+}
+
 struct Scene {
     generation: u64,
     extras: Vec<(usize, Model)>,
@@ -27,15 +31,32 @@ struct Scene {
 }
 
 impl Scene {
+    /// The fixture whose drawn body the ray meets first, in its current pose and in
+    /// front of the scenery.
+    fn pick_unit(&self, s: &Session, eye: Vec3, dir: Vec3) -> Option<usize> {
+        let (unit, distance) = self
+            .groups
+            .iter()
+            .flat_map(|g| g.units.iter().map(move |&i| (g, i)))
+            .filter_map(|(g, i)| {
+                let state = s.units[i].state()?;
+                let instance = Instance { placement: s.units[i].world, state: &state };
+                Some((i, g.model.hit_distance(&instance, eye, dir)?))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        self.pick_surface(s, eye, dir).is_none_or(|(_, d)| distance <= d).then_some(unit)
+    }
+
     fn pick_surface(&self, s: &Session, eye: Vec3, dir: Vec3) -> Option<(usize, f32)> {
+        let state = &rigid();
         self.scenery
             .iter()
             .zip(&s.scenery)
             .enumerate()
             .flat_map(|(i, (model, item))| {
-                item.placements
-                    .iter()
-                    .filter_map(move |&placement| model.hit_distance(placement, eye, dir).map(|d| (i, d)))
+                item.placements.iter().filter_map(move |&placement| {
+                    model.hit_distance(&Instance { placement, state }, eye, dir).map(|d| (i, d))
+                })
             })
             .filter(|(_, d)| *d > 5. && d.is_finite())
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -77,7 +98,7 @@ impl Scene {
         }
         renderer.effects = effects;
         let states: Vec<_> = s.units.iter().map(|u| u.state()).collect();
-        let rigid = State { channels: vec![], transforms: vec![glam::Mat4::IDENTITY], beams: vec![] };
+        let rigid = rigid();
         let static_instances: Vec<Vec<_>> = s
             .scenery
             .iter()
@@ -498,29 +519,37 @@ impl App {
                 );
             }
         }
-        if response.clicked()
-            && ui.input(|i| i.modifiers.shift)
+        let ray = |mouse: egui::Pos2| {
+            let delta = (mouse - rect.center()) * (2. * (cam.fov * 0.5).to_radians().tan() / size.y);
+            (forward + delta.x * right - delta.y * up).normalize()
+        };
+        // The body under the pointer wins; a click close to a marker still finds
+        // fixtures that are tiny or hidden from here.
+        if let Some(i) = response.hover_pos().and_then(|mouse| scene.pick_unit(s, cam.eye, ray(mouse))) {
+            nearest = Some(i);
+        }
+        let modifiers = ui.input(|i| i.modifiers);
+        if let Some(i) = nearest {
+            if response.clicked() {
+                self.selection.click(s, &self.search, s.units[i].uuid, modifiers);
+                self.scene_tab = false;
+                ui.ctx().request_repaint();
+            }
+            response.on_hover_text(format!("{}  {}  ·  {}", s.units[i].fid, s.units[i].name, s.units[i].address()));
+        } else if response.clicked()
+            && modifiers.shift
             && let Some(mouse) = response.interact_pointer_pos()
         {
-            let delta = (mouse - rect.center()) * (2. * (cam.fov * 0.5).to_radians().tan() / size.y);
-            let dir = (forward + delta.x * right - delta.y * up).normalize();
-            if let Some((i, _)) = scene.pick_surface(s, cam.eye, dir) {
+            if let Some((i, _)) = scene.pick_surface(s, cam.eye, ray(mouse)) {
                 self.surface = Some(i);
                 self.reveal_surface = true;
             }
             ui.ctx().request_repaint();
-        } else if let Some(i) = nearest {
-            if response.clicked() {
-                s.selected = Some(i);
-                self.selection.single(s);
-                self.scene_tab = false;
-            }
-            response.on_hover_text(format!("{}  {}  ·  {}", s.units[i].fid, s.units[i].name, s.units[i].address()));
         }
         painter.text(
             rect.left_bottom() + egui::vec2(14., -14.),
             egui::Align2::LEFT_BOTTOM,
-            "Drag to orbit  ·  Two fingers to pan  ·  Pinch to zoom  ·  Shift-click material",
+            "Drag to orbit  ·  Two fingers to pan  ·  Pinch to zoom  ·  Shift/Cmd-click more fixtures  ·  Shift-click material",
             egui::FontId::proportional(12.),
             MUTED,
         );
@@ -550,24 +579,8 @@ impl App {
             rehearsal::Request::Discard,
         );
     }
-    fn show(&mut self, ui: &mut Ui) {
-        let session = self.session.clone();
-        let mut s = session.lock().unwrap();
-        let playing = s.tick();
-        if playing {
-            ui.ctx().request_repaint();
-        }
-        if !self.closing && s.show.dirty && ui.input(|i| i.viewport().close_requested()) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.discard(None);
-        }
-        if let Some(path) = craft_desktop::open_request(ui) {
-            if s.show.dirty {
-                self.discard(Some(path));
-            } else {
-                self.error = self.rehearsal.handle(&mut s, rehearsal::Request::Open, &path).err();
-            }
-        }
+    /// Answers must arrive while the window is covered too, so this belongs to `logic`.
+    fn answers(&mut self, ctx: &egui::Context, s: &mut Session) {
         for (fixture, answer) in self.dialogs.take_answers() {
             match answer {
                 Answer::Paths(paths) => {
@@ -575,7 +588,7 @@ impl App {
                         if matches!(fixture, rehearsal::Request::Open) && s.show.dirty {
                             self.discard(Some(path.clone()));
                         } else {
-                            self.error = self.rehearsal.handle(&mut s, fixture, path).err();
+                            self.error = self.rehearsal.handle(s, fixture, path).err();
                         }
                     }
                 }
@@ -583,15 +596,31 @@ impl App {
                     if matches!(fixture, rehearsal::Request::Discard) =>
                 {
                     if let Some(path) = self.pending_open.take() {
-                        self.error = self.rehearsal.handle(&mut s, rehearsal::Request::Open, &path).err();
+                        self.error = self.rehearsal.handle(s, rehearsal::Request::Open, &path).err();
                     } else {
                         self.closing = true;
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }
-                Answer::Saved { path, .. } => self.error = self.rehearsal.handle(&mut s, fixture, &path).err(),
+                Answer::Saved { path, .. } => self.error = self.rehearsal.handle(s, fixture, &path).err(),
                 Answer::Unavailable(e) => self.error = Some(e.to_string()),
                 _ => (),
+            }
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let session = self.session.clone();
+        let mut s = session.lock().unwrap();
+        let playing = s.tick();
+        if playing {
+            ui.ctx().request_repaint();
+        }
+        if let Some(path) = craft_desktop::open_request(ui) {
+            if s.show.dirty {
+                self.discard(Some(path));
+            } else {
+                self.error = self.rehearsal.handle(&mut s, rehearsal::Request::Open, &path).err();
             }
         }
         if !self.dialogs.is_open() && !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx()) {
@@ -881,6 +910,17 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let session = self.session.clone();
+        let mut s = session.lock().unwrap();
+        self.answers(ctx, &mut s);
+        let unsaved = !self.closing && s.show.dirty;
+        if craft_desktop::hold_close(ctx, unsaved) && !self.dialogs.is_open() {
+            self.discard(None);
+            self.dialogs.show_pending(Some(&*frame));
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.show(ui);
         self.dialogs.show_pending(Some(&*frame));
@@ -1045,6 +1085,70 @@ mod tests {
         h.run();
         assert_eq!(session.lock().unwrap().scenery[model].surface.change, Default::default());
         assert_eq!(session.lock().unwrap().selected, selected);
+    }
+
+    #[test]
+    #[ignore = "native wgpu adapter"]
+    fn clicks_on_fixture_bodies_select_like_the_list() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::PREDICTABLE,
+        );
+        let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone());
+        let session = Arc::new(Mutex::new(Session::demo()));
+        session.lock().unwrap().preview.speed = 0.;
+        let app = App::new(egui::Context::default(), rs, session.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(fixturecraft::ui::setup)
+            .with_max_steps(12)
+            .with_size(egui::vec2(1440., 870.))
+            .renderer(renderer)
+            .build_ui_state(|ui, a: &mut App| a.show(ui), app);
+        h.run();
+        // Close up, so that the lens is far from the marker at the clamp.
+        let (first, step) = {
+            let s = session.lock().unwrap();
+            let lens = |i: usize| {
+                let b = &s.units[i].state().unwrap().beams[0];
+                s.units[i].world.transform_point3(b.origin)
+            };
+            (lens(1), lens(2) - lens(1))
+        };
+        let orbit = &mut h.state_mut().orbit;
+        orbit.center = first + step;
+        orbit.distance = 6500.;
+        h.run();
+        let mut click = |i: usize, modifiers: egui::Modifiers| {
+            let a = h.state();
+            let rect = a.view_rect;
+            let project = |p: Vec3| {
+                let p = a.orbit.camera().projection(rect.aspect_ratio()).project_point3(p);
+                rect.center() + egui::vec2(p.x * rect.width(), -p.y * rect.height()) * 0.5
+            };
+            let (pos, marker) = {
+                let s = session.lock().unwrap();
+                let u = &s.units[i];
+                let b = &u.state().unwrap().beams[0];
+                (project(u.world.transform_point3(b.origin - b.direction * 60.)), project(u.world.w_axis.truncate()))
+            };
+            assert!(pos.distance(marker) > 24., "the click must miss the marker: {pos} {marker}");
+            h.hover_at(pos);
+            h.run();
+            for pressed in [true, false] {
+                h.event_modifiers(
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers },
+                    modifiers,
+                );
+            }
+            h.run();
+            let s = session.lock().unwrap();
+            (0..s.units.len()).filter(|&i| h.state().selection.contains(s.units[i].uuid)).collect::<Vec<_>>()
+        };
+        assert_eq!(click(1, egui::Modifiers::NONE), [1]);
+        assert_eq!(click(3, egui::Modifiers::SHIFT), [1, 2, 3]);
+        assert_eq!(click(2, egui::Modifiers::COMMAND), [1, 3]);
+        assert_eq!(click(2, egui::Modifiers::NONE), [2]);
+        assert!(h.state().surface.is_none(), "no material under a fixture");
     }
 
     #[test]

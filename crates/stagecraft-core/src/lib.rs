@@ -26,6 +26,7 @@ pub mod roof;
 pub mod share;
 pub mod sheet;
 pub mod sketch;
+pub mod sling;
 pub mod stair;
 pub mod units;
 pub mod wall;

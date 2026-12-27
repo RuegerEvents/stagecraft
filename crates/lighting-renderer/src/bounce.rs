@@ -205,7 +205,8 @@ pub(super) fn estimate(
 ) -> usize {
     let surfaces: Vec<_> = batches
         .iter()
-        .filter_map(|b| b.model.surface.as_ref().map(|s| (s, b.instances, b.model.finish)))
+        .filter(|b| b.model.scenery)
+        .flat_map(|b| b.model.surfaces.iter().map(move |(_, s)| (s, b.instances, b.model.finish)))
         .flat_map(|(s, instances, finish)| instances.iter().map(move |i| (s, i.placement.inverse(), finish)))
         .collect();
     let throughput: Vec<_> = masks.iter().map(transmission).collect();

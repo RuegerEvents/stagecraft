@@ -223,5 +223,5 @@ pub fn snap_geometry(doc: &Document, obj: &Object) -> (Vec<P2>, Vec<[P2; 2]>) {
 
 /// Local library geometry for the preset browser.
 pub fn preset_mesh(p: &stagecraft_core::props::Preset) -> Mesh {
-    props::mesh(p, p.size)
+    props::mesh(p, p.size, None)
 }

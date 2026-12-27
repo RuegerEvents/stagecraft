@@ -7,7 +7,7 @@ use crate::{
     engine::Ctx,
     geom,
     model::{Id, ObjectKind, P3, Placement},
-    props::{CATALOG, mount_point, spec},
+    props::{CATALOG, COVER, mount_point, spec},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
@@ -23,6 +23,12 @@ pub(super) fn register(r: &mut Registry) {
     );
     r.add("prop.update", Kind::Edit, "Resize a catalog prop and move attached objects with its top", update);
     r.add("prop.replace", Kind::Edit, "Replace a catalog model while preserving the socket and orientation", replace);
+    r.add(
+        "prop.cover",
+        Kind::Edit,
+        "Put fabric covers on chairs (stretch covers) and tables (cloths), or take them off",
+        cover,
+    );
     r.add("prop.mount", Kind::Edit, "Align a socket or model base with the top of a support", mount);
 }
 #[derive(Deserialize, JsonSchema)]
@@ -133,6 +139,42 @@ fn update(ctx: &mut Ctx, a: Update) -> CmdResult {
     }
     crate::mounts::refresh(doc, a.id);
     Ok(json!({}))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Cover {
+    /// Chairs and tables from the library. Default: the selection.
+    #[serde(default)]
+    ids: Vec<Id>,
+    /// `#RRGGBB`. Default: the colour it has, else a warm white.
+    color: Option<String>,
+    /// Take the cover off.
+    #[serde(default)]
+    remove: bool,
+}
+fn cover(ctx: &mut Ctx, a: Cover) -> CmdResult {
+    if a.color.as_deref().is_some_and(|c| crate::model::parse_color(c).is_none()) {
+        return Err(CmdError::invalid_args("color must be #RRGGBB"));
+    }
+    let ids = if a.ids.is_empty() { ctx.selection().to_vec() } else { a.ids };
+    if ids.is_empty() {
+        return Err(CmdError::invalid_args("give chairs or tables, or select some"));
+    }
+    super::annotate::ensure_unlocked(ctx.doc(), &ids)?;
+    for &id in &ids {
+        if !spec(object(ctx.doc(), id)?).is_some_and(|(p, _)| p.coverable()) {
+            return Err(CmdError::invalid_args("only chairs and tables from the library take a cover"));
+        }
+    }
+    for id in &ids {
+        let attrs = &mut ctx.doc_mut().objects.get_mut(id).unwrap().attrs;
+        if a.remove {
+            attrs.remove(COVER);
+        } else if a.color.is_some() || !attrs.contains_key(COVER) {
+            attrs.insert(COVER.into(), a.color.clone().unwrap_or_else(|| "#f1ede4".into()));
+        }
+    }
+    Ok(json!({ "covered": if a.remove { 0 } else { ids.len() } }))
 }
 
 #[derive(Deserialize, JsonSchema)]

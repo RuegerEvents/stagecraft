@@ -474,71 +474,13 @@ impl App {
         self
     }
 
-    fn request(&mut self, ui: &Ui, s: &mut Session, action: Action) {
-        if self.project.is_some() && !matches!(action, Action::Close) {
-            self.error = Some("Disconnect from StageCraft before opening another profile.".into());
-            return;
-        }
-        if self.editor.modified() || s.dirty() || s.review.is_some() {
-            self.dialogs.ask_message(
-                Message {
-                    level: MessageLevel::Warning,
-                    title: "Discard unsaved changes?".into(),
-                    description: "This will discard changes and pending fields since your last export.".into(),
-                    buttons: MessageButtons::OkCancel,
-                },
-                Then::Discard(action, s.revision),
-            );
-        } else {
-            self.proceed(ui, s, action);
-        }
-    }
-
-    fn proceed(&mut self, ui: &Ui, s: &mut Session, action: Action) {
-        let edit = self.editor.active || matches!(action, Action::New(_));
-        self.error = match action {
-            Action::Open(path) => s.open(&path).map(|()| craft_desktop::note_recent(&path)),
-            Action::New(template) => s
-                .new_profile(template)
-                .and_then(|()| if template == "measured_head" { s.begin_measurements() } else { Ok(()) }),
-            Action::Close => {
-                self.closing = true;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
-            }
-        }
-        .err();
-        if self.error.is_none() {
-            self.editor = Panel::default();
-            self.editor.active = edit;
-            self.preview.orbit = Orbit::fit(s);
-        }
-    }
-
-    fn show(&mut self, ui: &mut Ui) {
-        let session = self.session.clone();
-        let mut s = session.lock().unwrap();
-        if let Some(link) = &mut self.project
-            && !link.bar(ui, &s, &self.editor, &mut self.error)
-        {
-            self.project = None;
-        }
-        if !self.closing
-            && ui.input(|i| i.viewport().close_requested())
-            && (self.editor.modified() || s.dirty() || s.review.is_some())
-        {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.request(ui, &mut s, Action::Close);
-        }
-        let dropped = craft_desktop::open_request(ui);
-        if let Some(path) = dropped {
-            self.request(ui, &mut s, Action::Open(path));
-        }
+    /// Answers must arrive while the window is covered too, so this belongs to `logic`.
+    fn answers(&mut self, ctx: &egui::Context, s: &mut Session) {
         for (then, answer) in self.dialogs.take_answers() {
             match (then, answer) {
                 (Then::Open, Answer::Paths(paths)) => {
                     if let Some(path) = paths.into_iter().next() {
-                        self.request(ui, &mut s, Action::Open(path));
+                        self.request(ctx, s, Action::Open(path));
                     }
                 }
                 (Then::Export(rev), Answer::Paths(paths)) => {
@@ -559,7 +501,7 @@ impl App {
                 }
                 (Then::Discard(action, rev), Answer::Message(MessageResult::Ok | MessageResult::Yes)) => {
                     if rev == s.revision {
-                        self.proceed(ui, &mut s, action);
+                        self.proceed(ctx, s, action);
                     } else {
                         self.error = Some("The fixture changed. Try again.".into());
                     }
@@ -567,6 +509,65 @@ impl App {
                 (_, Answer::Unavailable(e)) => self.error = Some(e.to_string()),
                 _ => (),
             }
+        }
+    }
+
+    fn unsaved(&self, s: &Session) -> bool {
+        self.editor.modified() || s.dirty() || s.review.is_some()
+    }
+
+    fn request(&mut self, ctx: &egui::Context, s: &mut Session, action: Action) {
+        if self.project.is_some() && !matches!(action, Action::Close) {
+            self.error = Some("Disconnect from StageCraft before opening another profile.".into());
+            return;
+        }
+        if self.unsaved(s) {
+            self.dialogs.ask_message(
+                Message {
+                    level: MessageLevel::Warning,
+                    title: "Discard unsaved changes?".into(),
+                    description: "This will discard changes and pending fields since your last export.".into(),
+                    buttons: MessageButtons::OkCancel,
+                },
+                Then::Discard(action, s.revision),
+            );
+        } else {
+            self.proceed(ctx, s, action);
+        }
+    }
+
+    fn proceed(&mut self, ctx: &egui::Context, s: &mut Session, action: Action) {
+        let edit = self.editor.active || matches!(action, Action::New(_));
+        self.error = match action {
+            Action::Open(path) => s.open(&path).map(|()| craft_desktop::note_recent(&path)),
+            Action::New(template) => s
+                .new_profile(template)
+                .and_then(|()| if template == "measured_head" { s.begin_measurements() } else { Ok(()) }),
+            Action::Close => {
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+        }
+        .err();
+        if self.error.is_none() {
+            self.editor = Panel::default();
+            self.editor.active = edit;
+            self.preview.orbit = Orbit::fit(s);
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let session = self.session.clone();
+        let mut s = session.lock().unwrap();
+        if let Some(link) = &mut self.project
+            && !link.bar(ui, &s, &self.editor, &mut self.error)
+        {
+            self.project = None;
+        }
+        let dropped = craft_desktop::open_request(ui);
+        if let Some(path) = dropped {
+            self.request(ui.ctx(), &mut s, Action::Open(path));
         }
         egui::Panel::top("tools")
             .exact_size(54.)
@@ -585,7 +586,7 @@ impl App {
                             ] {
                                 if ui.button(title).clicked() {
                                     ui.close();
-                                    self.request(ui, &mut s, Action::New(template));
+                                    self.request(ui.ctx(), &mut s, Action::New(template));
                                 }
                             }
                         });
@@ -778,10 +779,16 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let session = self.session.clone();
+        let mut s = session.lock().unwrap();
+        self.answers(ctx, &mut s);
+        if craft_desktop::hold_close(ctx, !self.closing && self.unsaved(&s)) && !self.dialogs.is_open() {
+            self.request(ctx, &mut s, Action::Close);
+            self.dialogs.show_pending(Some(&*frame));
+        }
         // A linked editor may be completely covered by the visualizer.
         if let Some(link) = &mut self.project {
-            let mut s = self.session.lock().unwrap();
             if link.poll(ctx, &mut s, &mut self.editor, &mut self.error) {
                 link.sync(&s, &self.editor);
             } else {
