@@ -51,6 +51,8 @@ UX. Commits are GPG-signed.
   `crates/stagecraft-core/catalog/`, embedded; `catalog::extend`/`load_dir` merge
   user files (the app reads `<data dir>/StageCraft/catalog/*.json`). Load sums
   (`load.rs`, `load.report`) need them, which is why they live in core.
+  `lift.rs` works out what each hoist carries from where its hook sits; read a load through
+  `load_of`/`Index::carried`, limits through `load::limit`.
 
 ## Fixtures and GDTF
 

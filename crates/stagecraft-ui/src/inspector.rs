@@ -1289,11 +1289,11 @@ fn load_section(ui: &mut Ui, doc: &stagecraft_core::Document, o: &Object) {
     let rep = stagecraft_core::load::report(doc, &[o.id]);
     let row =
         rep.trusses.iter().chain(&rep.runs).chain(&rep.battens).chain(&rep.beams).chain(&rep.hoists).next().cloned();
-    let (own, attached, total, unknown, limit, over) = match row {
-        Some(r) => (r.own_kg, r.attached_kg, r.total_kg, r.unknown_weights, r.limit_kg, r.over),
+    let (own, attached, total, unknown, limit, used, over) = match row {
+        Some(r) => (r.own_kg, r.attached_kg, r.total_kg, r.unknown_weights, r.limit_kg, r.utilisation_pct, r.over),
         None => {
             let l = stagecraft_core::load::load_of(doc, o.id);
-            (l.own_kg, l.attached_kg, l.total_kg(), l.unknown, None, false)
+            (l.own_kg, l.attached_kg, l.total_kg(), l.unknown, None, None, false)
         }
     };
     crate::widgets::section(ui, t("inspector.load"));
@@ -1317,12 +1317,53 @@ fn load_section(ui: &mut Ui, doc: &stagecraft_core::Document, o: &Object) {
             ui.label(kg(m));
             ui.end_row();
         }
+        if let Some(pct) = used {
+            crate::widgets::prop_label(ui, t("load.used"));
+            let text = RichText::new(format!("{pct:.0} %")).strong();
+            ui.label(if over { text.color(ui.visuals().error_fg_color) } else { text });
+            ui.end_row();
+        }
     });
+    lift_section(ui, &rep.lifts, o.id);
     if over {
         ui.label(RichText::new(t("load.over")).color(ui.visuals().error_fg_color));
     }
     if unknown > 0 {
         ui.label(RichText::new(tf("load.unknown", &[("n", &unknown)])).color(ui.visuals().warn_fg_color));
+    }
+}
+
+/// Which hoists hold a truss and with how much, or what a hoist holds.
+fn lift_section(ui: &mut Ui, lifts: &[stagecraft_core::lift::Lift], id: Id) {
+    use stagecraft_core::lift::{Method, Status};
+    for l in lifts {
+        ui.add_space(4.0);
+        let body = l.body == id;
+        ui.label(
+            RichText::new(if body { t("load.held_by").to_owned() } else { tf("load.holds", &[("name", &l.name)]) })
+                .strong(),
+        );
+        egui::Grid::new(("lift", l.body)).num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+            for s in &l.shares {
+                let bold =
+                    |text: String| if s.hoist == id { RichText::new(text).strong() } else { RichText::new(text) };
+                ui.label(bold(s.name.clone()));
+                ui.label(bold(if s.slack { t("load.slack").to_owned() } else { format!("{:.1} kg", s.kg) }));
+                ui.end_row();
+            }
+        });
+        let warn = match l.status {
+            Status::Ok => None,
+            Status::Tips => Some("load.tips"),
+            Status::Unsolved => Some("load.unsolved"),
+        };
+        if let Some(key) = warn {
+            ui.label(RichText::new(t(key)).color(ui.visuals().warn_fg_color));
+        }
+        ui.weak(t(match l.method {
+            Method::Single | Method::Lever => "load.static",
+            Method::Continuous | Method::Rigid => "load.static_level",
+        }));
     }
 }
 

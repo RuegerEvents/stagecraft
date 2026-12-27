@@ -35,7 +35,8 @@ Settled in the spec round of 2026-11-17. Changes to anything here go through the
   placement is relative to the parent; moving or rotating the parent carries every
   descendant. This must be rock solid and is covered by tests.
 - **Loads:** sums only. Weight per truss and per batten (own weight + GDTF weights of
-  everything attached). No distribution, no deflection.
+  everything attached). Hoists share the truss, run or fly bar below their hooks, at rest
+  and with level hooks. No deflection, no dynamic factor, no check of the truss itself.
 
 ## Objects in the MVP
 

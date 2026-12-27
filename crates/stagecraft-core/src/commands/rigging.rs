@@ -26,7 +26,7 @@ pub(super) fn register(r: &mut Registry) {
     r.add(
         "load.report",
         Kind::Query,
-        "Weights per truss, run, batten and hoist: own weight plus everything attached (sums only)",
+        "Weights per truss, run, batten and hoist, and how each truss shares its load between its hoists",
         load_report,
     );
     r.add(

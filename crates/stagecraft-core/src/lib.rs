@@ -12,6 +12,7 @@ pub mod engine;
 pub mod file;
 pub mod fixture_type;
 pub mod geom;
+pub mod lift;
 pub mod load;
 pub mod model;
 pub mod model_file;

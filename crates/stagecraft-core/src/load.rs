@@ -1,5 +1,5 @@
-//! Load sums: what each object weighs and what hangs on it. Sums only; how a load
-//! splits between several hoists under one truss is not worked out here.
+//! Load sums: what each object weighs and what hangs on it. How a truss shares its load
+//! between the hoists that hold it is in [`crate::lift`].
 //!
 //! Own weight comes from the catalogue (truss kg/m, node kg, platform kg/m²), from the
 //! object (fixture `weight_kg`, hoist, support, batten kg/m) or from fabric weights
@@ -8,6 +8,7 @@
 use serde::Serialize;
 
 use crate::catalog;
+use crate::lift::Lift;
 use crate::model::{Document, Id, Object, ObjectKind};
 
 /// Stage velour for curtains, kg per m² of cloth.
@@ -115,8 +116,9 @@ pub struct PointLoad {
 
 /// Index children once when annotating many members in one plan.
 pub struct Index<'a> {
-    doc: &'a Document,
+    pub(crate) doc: &'a Document,
     children: std::collections::BTreeMap<Id, Vec<Id>>,
+    lifts: std::cell::OnceCell<Vec<Lift>>,
 }
 impl<'a> Index<'a> {
     pub fn new(doc: &'a Document) -> Self {
@@ -126,9 +128,9 @@ impl<'a> Index<'a> {
                 children.entry(parent).or_default().push(o.id);
             }
         }
-        Self { doc, children }
+        Self { doc, children, lifts: Default::default() }
     }
-    fn children(&self, id: Id) -> &[Id] {
+    pub(crate) fn children(&self, id: Id) -> &[Id] {
         self.children.get(&id).map_or(&[], Vec::as_slice)
     }
     pub fn own(&self, id: Id) -> (f64, usize) {
@@ -160,6 +162,32 @@ impl<'a> Index<'a> {
         }
         l
     }
+    /// What the hoists hold, worked out once.
+    pub fn lifts(&self) -> &[Lift] {
+        self.lifts.get_or_init(|| crate::lift::lifts(self))
+    }
+    /// What an object carries: its tree, and for a hoist its share of the bodies it holds
+    /// together with others instead of the whole weight of those attached to it.
+    pub fn carried(&self, id: Id) -> Load {
+        let mut l = self.load(id);
+        if !self.doc.objects.get(&id).is_some_and(|o| matches!(o.kind, ObjectKind::Hoist { .. })) {
+            return l;
+        }
+        for lift in self.lifts() {
+            let Some(share) = lift.shares.iter().find(|s| s.hoist == id) else { continue };
+            // Attached to this hoist: its tree is in the sum already.
+            if self.is_below(lift.body, id) {
+                l.attached_kg -= lift.total_kg;
+                l.unknown -= lift.unknown;
+            }
+            l.attached_kg += share.kg;
+            l.unknown += lift.unknown;
+        }
+        l
+    }
+    fn is_below(&self, id: Id, above: Id) -> bool {
+        self.doc.is_ancestor(above, id)
+    }
     pub fn positions(&self, id: Id) -> Vec<PointLoad> {
         let Some(world) = crate::geom::world(self.doc, id) else { return vec![] };
         let mut points = Vec::new();
@@ -185,8 +213,29 @@ impl<'a> Index<'a> {
 pub fn positions(doc: &Document, id: Id) -> Vec<PointLoad> {
     Index::new(doc).positions(id)
 }
+/// What one object weighs and carries ([`Index::carried`]).
 pub fn load_of(doc: &Document, id: Id) -> Load {
-    Index::new(doc).load(id)
+    Index::new(doc).carried(id)
+}
+
+/// The payload an object may carry, kg. `None` when it has no limit or none is known (an
+/// imported hoist has 0).
+pub fn limit(o: &Object) -> Option<f64> {
+    match o.kind {
+        ObjectKind::Batten { max_load, .. } => Some(max_load),
+        ObjectKind::Beam { max_load, .. } => max_load,
+        ObjectKind::Hoist { capacity_kg, .. } => Some(capacity_kg).filter(|c| *c > 0.0),
+        _ => None,
+    }
+}
+
+/// Payload as a share of the limit, percent.
+pub fn utilisation(o: &Object, load: &Load) -> Option<f64> {
+    limit(o).filter(|m| *m > 0.0).map(|m| load.attached_kg / m * 100.0)
+}
+
+pub fn is_over(o: &Object, load: &Load) -> bool {
+    limit(o).is_some_and(|m| load.attached_kg > m + 1e-9)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -207,6 +256,9 @@ pub struct Row {
     /// Batten max load or hoist capacity, kg.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_kg: Option<f64>,
+    /// The payload in percent of the limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utilisation_pct: Option<f64>,
     /// The payload (attached) is above the limit.
     pub over: bool,
 }
@@ -226,14 +278,17 @@ pub struct Report {
     pub arrays: Vec<Row>,
     /// Free models and fixtures without a support.
     pub freestanding: Vec<Row>,
+    /// Trusses, runs and fly bars held by hoists, with the share of each hoist. Static,
+    /// without a dynamic factor.
+    pub lifts: Vec<Lift>,
     /// Everything suspended: subtrees of battens and hoists, plus truss and runs that
     /// hang on neither, kg.
     pub suspended_kg: f64,
     pub suspended_unknown: usize,
 }
 
-fn row(o: &Object, index: &Index, limit: Option<f64>) -> Row {
-    let l = index.load(o.id);
+fn row(o: &Object, index: &Index) -> Row {
+    let l = index.carried(o.id);
     let r = |x: f64| (x * 10.0).round() / 10.0;
     Row {
         source: source(o),
@@ -249,8 +304,9 @@ fn row(o: &Object, index: &Index, limit: Option<f64>) -> Row {
         total_kg: r(l.total_kg()),
         unknown_weights: l.unknown,
         positions: index.positions(o.id),
-        limit_kg: limit,
-        over: limit.is_some_and(|m| l.attached_kg > m + 1e-9),
+        limit_kg: limit(o),
+        utilisation_pct: utilisation(o, &l).map(r),
+        over: is_over(o, &l),
     }
 }
 
@@ -262,27 +318,34 @@ pub fn report(doc: &Document, only: &[Id]) -> Report {
     let wanted = |id: &Id| only.is_empty() || only.contains(id);
     for o in doc.objects.values().filter(|o| wanted(&o.id)) {
         match &o.kind {
-            ObjectKind::Truss { .. } => rep.trusses.push(row(o, &index, None)),
-            ObjectKind::TrussRun { .. } => rep.runs.push(row(o, &index, None)),
-            ObjectKind::Batten { max_load, .. } => rep.battens.push(row(o, &index, Some(*max_load))),
-            ObjectKind::Beam { max_load, .. } => rep.beams.push(row(o, &index, *max_load)),
-            ObjectKind::Support { .. } => rep.supports.push(row(o, &index, None)),
-            ObjectKind::Model { .. } if crate::array::spec(o).is_some() => rep.arrays.push(row(o, &index, None)),
+            ObjectKind::Truss { .. } => rep.trusses.push(row(o, &index)),
+            ObjectKind::TrussRun { .. } => rep.runs.push(row(o, &index)),
+            ObjectKind::Batten { .. } => rep.battens.push(row(o, &index)),
+            ObjectKind::Beam { .. } => rep.beams.push(row(o, &index)),
+            ObjectKind::Support { .. } => rep.supports.push(row(o, &index)),
+            ObjectKind::Model { .. } if crate::array::spec(o).is_some() => rep.arrays.push(row(o, &index)),
             ObjectKind::Model { .. }
                 if crate::props::spec(o).is_some_and(|(p, _)| p.category == "Stands" || p.key == "sub") =>
             {
-                rep.supports.push(row(o, &index, None))
+                rep.supports.push(row(o, &index))
             }
             ObjectKind::Model { .. } | ObjectKind::Fixture { .. } if o.parent.is_none() => {
-                rep.freestanding.push(row(o, &index, None))
+                rep.freestanding.push(row(o, &index))
             }
-            ObjectKind::Hoist { capacity_kg, .. } => {
-                rep.hoists.push(row(o, &index, Some(*capacity_kg)));
+            ObjectKind::Hoist { .. } => {
+                rep.hoists.push(row(o, &index));
             }
             _ => {}
         }
     }
     rep.battens.sort_by_key(|r| r.number);
+    rep.lifts = index
+        .lifts()
+        .iter()
+        .filter(|l| wanted(&l.body) || l.shares.iter().any(|s| wanted(&s.hoist)))
+        .cloned()
+        .map(Lift::rounded)
+        .collect();
     // Suspended: tops of hanging things, counted once.
     let hangs = |o: &Object| {
         matches!(

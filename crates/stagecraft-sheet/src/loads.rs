@@ -4,7 +4,11 @@ use crate::fonts::text_width;
 use crate::prim::{HAlign, P2, Pen, Prim, Rgb, VAlign};
 use glam::DVec3;
 use stagecraft_core::mounts;
-use stagecraft_core::{Document, Id, ObjectKind, geom, load::Index, units::Language};
+use stagecraft_core::{
+    Document, Id, ObjectKind, geom,
+    load::{Index, is_over, utilisation},
+    units::Language,
+};
 use std::collections::BTreeSet;
 
 fn kg(mass: f64, unknown: usize) -> String {
@@ -101,7 +105,7 @@ pub fn annotations(doc: &Document, ids: &[Id], frame: [P2; 2], map: impl Fn(P2) 
             continue;
         }
         let Some(world) = geom::world(doc, *id) else { continue };
-        let branch = index.load(*id);
+        let branch = index.carried(*id);
         let mut at = world.translation;
         if let Some(r) = mounts::rail(&o.kind) {
             at = world.transform_point3(DVec3::X * (r.min + r.max) / 2.);
@@ -111,7 +115,15 @@ pub fn annotations(doc: &Document, ids: &[Id], frame: [P2; 2], map: impl Fn(P2) 
         let mut text = if host {
             let own = kg(branch.own_kg, usize::from(stagecraft_core::load::own_weight(o).is_none()));
             let own_label = if de { "Eigen" } else { "Own" };
-            format!("{own_label} {own}  ·  {total} {}", kg(branch.total_kg(), branch.unknown))
+            let sum = format!("{own_label} {own}  ·  {total} {}", kg(branch.total_kg(), branch.unknown));
+            match (&o.kind, utilisation(o, &branch)) {
+                // What the hook holds against what it may hold.
+                (ObjectKind::Hoist { .. }, Some(pct)) => {
+                    let load = if de { "Last" } else { "Load" };
+                    format!("{load} {} ({pct:.0} %)  ·  {sum}", kg(branch.attached_kg, branch.unknown))
+                }
+                _ => sum,
+            }
         } else {
             let (own, missing) = index.own(*id);
             let mut label = kg(own, missing);
@@ -141,7 +153,7 @@ pub fn annotations(doc: &Document, ids: &[Id], frame: [P2; 2], map: impl Fn(P2) 
         if issue {
             text.insert_str(0, "! ");
         }
-        layout.add(point, text, issue || branch.unknown > 0, host);
+        layout.add(point, text, issue || branch.unknown > 0 || is_over(o, &branch), host);
     }
     layout.drawing
 }

@@ -35,8 +35,10 @@ pub enum Col {
     Trim,
     /// What hangs on it, kg (read only).
     Load,
-    /// Batten payload limit, kg.
+    /// Payload limit, kg.
     MaxLoad,
+    /// Payload in percent of the limit (read only).
+    Used,
     /// Fixture weight, kg.
     Weight,
     /// GDTF fixture type (library key).
@@ -69,6 +71,7 @@ impl Col {
             Col::Trim => "col.trim",
             Col::Load => "col.load",
             Col::MaxLoad => "col.max_load",
+            Col::Used => "col.used",
             Col::Weight => "col.weight",
             Col::FixtureType => "col.gdtf_type",
             Col::Footprint => "col.footprint",
@@ -117,8 +120,9 @@ pub fn columns(kind: Option<&str>) -> Vec<Col> {
     match kind {
         Some("fixture") => vec![Name, Fid, Cid, FixtureType, Mode, Footprint, Address, Conflict, Weight, Layer, Tags],
         Some("truss") => vec![Name, Profile, Length, Load, Layer, Tags],
-        Some("beam") => vec![Name, Length, Load, MaxLoad, Layer, Tags],
-        Some("batten") => vec![Number, Name, PosY, Trim, Length, Load, MaxLoad, Tags],
+        Some("beam") => vec![Name, Length, Load, MaxLoad, Used, Layer, Tags],
+        Some("batten") => vec![Number, Name, PosY, Trim, Length, Load, MaxLoad, Used, Tags],
+        Some("hoist") => vec![Name, Load, MaxLoad, Used, Weight, Layer, Tags],
         Some("wall") => vec![Name, Height, Thickness, Layer, Tags],
         Some("floor") => vec![Name, Thickness, Layer, Tags],
         Some("seat_row") => vec![Name, Seats, Layer, Tags],
@@ -223,16 +227,16 @@ pub fn cell_text(doc: &Document, o: &Object, col: Col) -> String {
         (Col::Number, ObjectKind::Batten { number, .. }) => number.to_string(),
         (Col::PosY, ObjectKind::Batten { .. }) => len(o.placement.position[1]),
         (Col::Trim, ObjectKind::Batten { .. }) => len(o.placement.position[2]),
-        (Col::MaxLoad, ObjectKind::Batten { max_load, .. }) => fmt_number(*max_load),
-        (Col::MaxLoad, ObjectKind::Beam { max_load, .. }) => max_load.map(fmt_number).unwrap_or_default(),
+        (Col::MaxLoad, _) => stagecraft_core::load::limit(o).map(fmt_number).unwrap_or_default(),
+        (Col::Used, _) => {
+            let l = stagecraft_core::load::load_of(doc, o.id);
+            stagecraft_core::load::utilisation(o, &l).map(|p| format!("{p:.0}")).unwrap_or_default()
+        }
+        (Col::Weight, ObjectKind::Hoist { weight_kg, .. }) => fmt_number(*weight_kg),
         (Col::Weight, ObjectKind::Fixture { weight_kg, .. }) => weight_kg.map(fmt_number).unwrap_or_default(),
         (Col::Load, _) => {
             let l = stagecraft_core::load::load_of(doc, o.id);
-            let over = matches!(
-                o.kind,
-                ObjectKind::Batten { max_load, .. } | ObjectKind::Beam { max_load: Some(max_load), .. }
-                    if l.attached_kg > max_load
-            );
+            let over = stagecraft_core::load::is_over(o, &l);
             let unknown = if l.unknown > 0 { "+?" } else { "" };
             format!("{:.1}{unknown}{}", l.attached_kg, if over { " !" } else { "" })
         }
@@ -296,11 +300,14 @@ pub fn edit_steps(doc: &Document, o: &Object, col: Col, text: &str) -> Result<Ve
         }
         Col::PosY => step("batten.update", json!({ "id": id, "y": mm()? })),
         Col::Trim => step("batten.update", json!({ "id": id, "trim": mm()? })),
-        Col::MaxLoad => step(&format!("{}.update", o.kind.type_name()), json!({ "id": id, "max_load": kg()? })),
-        Col::Load => return Err(t("table.read_only").to_owned()),
+        Col::MaxLoad => {
+            let arg = if matches!(o.kind, ObjectKind::Hoist { .. }) { "capacity_kg" } else { "max_load" };
+            step(&format!("{}.update", o.kind.type_name()), json!({ "id": id, arg: kg()? }))
+        }
+        Col::Load | Col::Used => return Err(t("table.read_only").to_owned()),
         Col::Weight => {
             let w = if text.is_empty() { 0.0 } else { kg()? };
-            step("fixture.update", json!({ "id": id, "weight_kg": w }))
+            step(&format!("{}.update", o.kind.type_name()), json!({ "id": id, "weight_kg": w }))
         }
         Col::Height => step("wall.update", json!({ "id": id, "height": mm()? })),
         Col::Seats => {
@@ -334,9 +341,11 @@ pub fn edit_steps(doc: &Document, o: &Object, col: Col, text: &str) -> Result<Ve
         }
         Col::Profile => matches!(o.kind, ObjectKind::Truss { .. }),
         Col::Length => stagecraft_core::mounts::rail(&o.kind).is_some(),
-        Col::MaxLoad => matches!(o.kind, ObjectKind::Batten { .. } | ObjectKind::Beam { .. }),
+        Col::MaxLoad => {
+            matches!(o.kind, ObjectKind::Batten { .. } | ObjectKind::Beam { .. } | ObjectKind::Hoist { .. })
+        }
         Col::Number | Col::PosY | Col::Trim => matches!(o.kind, ObjectKind::Batten { .. }),
-        Col::Weight => matches!(o.kind, ObjectKind::Fixture { .. }),
+        Col::Weight => matches!(o.kind, ObjectKind::Fixture { .. } | ObjectKind::Hoist { .. }),
         Col::Height => matches!(o.kind, ObjectKind::Wall { .. }),
         Col::Seats => matches!(o.kind, ObjectKind::SeatRow { .. }),
         Col::Thickness => matches!(o.kind, ObjectKind::Wall { .. } | ObjectKind::Floor { .. }),
@@ -640,6 +649,7 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
             (Some("fixture"), "type.fixture.plural"),
             (Some("truss"), "type.truss.plural"),
             (Some("batten"), "table.fly_bars"),
+            (Some("hoist"), "type.hoist.plural"),
             (Some("beam"), "type.beam.plural"),
             (Some("wall"), "type.wall.plural"),
             (Some("floor"), "type.floor.plural"),
