@@ -216,7 +216,10 @@ fn repair_t_junctions(pos: &[DVec3], tris: &mut Vec<[u32; 3]>, edges: &[EdgeRec]
     };
 
     let mut changed = false;
+    // Last triangle on top, so that they come out in their old order: without a split
+    // the caller keeps using its edge table, which refers to them by index.
     let mut queue: Vec<[u32; 3]> = std::mem::take(tris);
+    queue.reverse();
     let mut out = Vec::with_capacity(queue.len());
     let mut guard = queue.len() * 8 + 1024;
     while let Some(t) = queue.pop() {
@@ -415,6 +418,26 @@ fn orient(pos: &[DVec3], tris: &mut [[u32; 3]], edges: &[EdgeRec]) -> (Vec<bool>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_mesh_without_t_junctions_keeps_its_triangles() {
+        // A strip bent by 90° in the middle: open edges, nothing to repair.
+        let pos: Vec<DVec3> = [(0., 0.), (10., 0.), (20., 0.), (20., 10.), (20., 20.)]
+            .iter()
+            .flat_map(|&(x, z)| [DVec3::new(x, 0., z), DVec3::new(x, 10., z)])
+            .collect();
+        let tris: Vec<[u32; 3]> =
+            (0..4u32).flat_map(|i| [[2 * i, 2 * i + 2, 2 * i + 1], [2 * i + 1, 2 * i + 2, 2 * i + 3]]).collect();
+        let p = prepare(&pos, &tris, 0.01);
+        assert_eq!(p.tris, tris);
+        let sharp: Vec<_> = p
+            .edges
+            .iter()
+            .filter(|e| e.count == 2 && p.normals[e.faces[0] as usize].dot(p.normals[e.faces[1] as usize]) < 0.5)
+            .map(|e| (e.a, e.b))
+            .collect();
+        assert_eq!(sharp, [(4, 5)], "only the bend is an edge");
+    }
 
     #[test]
     fn weld_merges_close_points() {
